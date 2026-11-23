@@ -44,6 +44,8 @@ Elle applique la spécification [loop-format.md](loop-format.md).
 
 ATL présente les tags personnalisés sous le même nom quel que soit le format (Vorbis comments, `TXXX` du MP3, atomes iTunes du M4A). Un seul code de lecture suffit donc pour tous les formats. Ça a été vérifié sur les fichiers de test.
 
+**La fréquence d'échantillonnage et la durée viennent en priorité de Jellyfin** (`AudioInfo`, issu de l'analyse ffprobe faite au scan de la bibliothèque), et ATL ne sert qu'en secours. ATL renvoie en effet une fréquence de 0 pour certains vrais fichiers ALAC `.m4a` (constaté sur l'album *Persona 5 Scramble*), alors que ffprobe décode les fichiers exactement comme la lecture.
+
 ### `Storage/` : le stockage
 | Fichier | Rôle |
 |---|---|
