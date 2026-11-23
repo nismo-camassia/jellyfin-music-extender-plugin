@@ -1,0 +1,8 @@
+bin/
+obj/
+.vs/
+.idea/
+artifacts/
+
+# Local Jellyfin test server data (docker-compose)
+dev/

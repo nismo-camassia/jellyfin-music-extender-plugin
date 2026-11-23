@@ -1,0 +1,15 @@
+name: "Music Extender"
+guid: "64ae1a84-c972-4eac-9895-bd996c9445b8"
+version: "0.1.0.0"
+targetAbi: "12.4.0.0"
+framework: "net10.0"
+overview: "Loop points for audio tracks, repeated by the web player"
+description: >
+  Stores loop points (LOOPSTART/LOOPLENGTH and multi-loop tags) of audio tracks
+  and lets the Jellyfin web player repeat them to reach a chosen duration.
+category: "General"
+owner: "Nismo"
+artifacts:
+- "Jellyfin.Plugin.MusicExtender.dll"
+changelog: >
+  Initial skeleton.

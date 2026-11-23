@@ -1,0 +1,15 @@
+# Local Jellyfin test server, same version as production.
+# Build the plugin first:  dotnet publish -c Debug -o artifacts/plugin
+# Then:                    docker compose up -d   (restart after each build)
+services:
+  jellyfin:
+    image: jellyfin/jellyfin:12.4
+    container_name: jellyfin-music-extender-dev
+    ports:
+      - "8096:8096"
+    volumes:
+      - ./dev/config:/config
+      - ./dev/cache:/cache
+      - ./artifacts/plugin:/config/plugins/MusicExtender
+      - ${MUSIC_DIR:-./dev/music}:/music:ro
+    restart: "no"

@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Music Extender</title>
+</head>
+<body>
+    <div id="MusicExtenderConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button">
+        <div data-role="content">
+            <div class="content-primary">
+                <form id="MusicExtenderConfigForm">
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="DefaultTargetMinutes">Default target duration (minutes)</label>
+                        <input id="DefaultTargetMinutes" name="DefaultTargetMinutes" type="number" is="emby-input" min="1" />
+                        <div class="fieldDescription">How long a looped track should last when no other duration is chosen.</div>
+                    </div>
+                    <div>
+                        <button is="emby-button" type="submit" class="raised button-submit block emby-button">
+                            <span>Save</span>
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+        <script type="text/javascript">
+            var MusicExtenderConfig = {
+                pluginUniqueId: '64ae1a84-c972-4eac-9895-bd996c9445b8'
+            };
+
+            document.querySelector('#MusicExtenderConfigPage')
+                .addEventListener('pageshow', function () {
+                    Dashboard.showLoadingMsg();
+                    ApiClient.getPluginConfiguration(MusicExtenderConfig.pluginUniqueId).then(function (config) {
+                        document.querySelector('#DefaultTargetMinutes').value = config.DefaultTargetMinutes;
+                        Dashboard.hideLoadingMsg();
+                    });
+                });
+
+            document.querySelector('#MusicExtenderConfigForm')
+                .addEventListener('submit', function (e) {
+                    Dashboard.showLoadingMsg();
+                    ApiClient.getPluginConfiguration(MusicExtenderConfig.pluginUniqueId).then(function (config) {
+                        config.DefaultTargetMinutes = parseInt(document.querySelector('#DefaultTargetMinutes').value, 10);
+                        ApiClient.updatePluginConfiguration(MusicExtenderConfig.pluginUniqueId, config).then(function (result) {
+                            Dashboard.processPluginConfigurationUpdateResult(result);
+                        });
+                    });
+
+                    e.preventDefault();
+                    return false;
+                });
+        </script>
+    </div>
+</body>
+</html>
