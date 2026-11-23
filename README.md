@@ -25,7 +25,21 @@ MUSIC_DIR=/chemin/vers/musique docker compose up -d
 docker compose restart
 ```
 
-Les données du serveur de test se trouvent dans `dev/`, qui n'est pas versionné. Pour repartir de zéro, supprime ce dossier.
+Au lieu de passer `MUSIC_DIR` à chaque lancement, tu peux le définir une fois pour toutes dans un fichier `.env` à la racine du repo (non versionné) :
+
+```sh
+MUSIC_DIR=C:/Users/moi/Music
+```
+
+Les données du serveur de test se trouvent dans `dev/`, qui n'est pas versionné. Pour repartir de zéro :
+
+```sh
+docker compose down
+rm -rf dev
+docker compose up -d   # l'assistant de configuration se relance
+```
+
+Le plugin compilé (`artifacts/`) et ta musique ne sont pas touchés.
 
 ## Licence
 
