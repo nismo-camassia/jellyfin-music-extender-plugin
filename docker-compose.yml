@@ -13,3 +13,13 @@ services:
       - ./artifacts/plugin:/config/plugins/MusicExtender
       - ${MUSIC_DIR:-./dev/music}:/music:ro
     restart: "no"
+
+  # Loop point detection tool, run on demand:
+  #   docker compose run --rm pymusiclooper export-points --path "/music/..."
+  # Output files go to dev/loops (mounted on /work).
+  pymusiclooper:
+    build: tools/pymusiclooper
+    profiles: ["tools"]
+    volumes:
+      - ${MUSIC_DIR:-./dev/music}:/music:ro
+      - ./dev/loops:/work
