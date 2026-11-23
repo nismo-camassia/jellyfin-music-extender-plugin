@@ -53,6 +53,17 @@ dotnet test
 
 Les fichiers audio de test se trouvent dans `tests/Jellyfin.Plugin.MusicExtender.Tests/Fixtures`. La commande pour les regénérer est en tête de `tools/fixtures/make_fixtures.py`.
 
+## Compilation automatique (CI)
+
+À chaque push et à chaque pull request, le workflow [`.github/workflows/build.yaml`](.github/workflows/build.yaml) compile le plugin, lance les tests et publie un artefact `music-extender-<version>` qui contient la DLL. Le workflow tourne sur Gitea Actions comme sur GitHub Actions.
+
+**Installer une compilation sur un autre serveur Jellyfin 12.4 :**
+1. Télécharger l'artefact depuis l'onglet *Actions* du dépôt, à la page du run concerné.
+2. Le décompresser dans `<données Jellyfin>/plugins/MusicExtender/`, par exemple `/config/plugins/MusicExtender/` avec Docker.
+3. Redémarrer Jellyfin.
+
+La version est `0.1.0.<numéro du run>`, visible dans *Tableau de bord → Extensions*.
+
 ## Documentation
 
 - [Format des données de boucle](docs/loop-format.md) : les tags, le fichier compagnon et l'ordre de lecture.
