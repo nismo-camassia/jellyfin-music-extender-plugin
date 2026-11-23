@@ -134,6 +134,27 @@ public sealed class StoreAndIndexerTests : IDisposable
     }
 
     [Fact]
+    public void Indexer_RepairsEntryStoredWithoutSampleRateWhenJellyfinKnowsIt()
+    {
+        var media = CopyFixture("legacy.flac");
+        var indexer = NewIndexer(out var store);
+        var id = Guid.NewGuid();
+        store.Upsert(new TrackLoops
+        {
+            ItemId = id,
+            Path = media,
+            FileLastWriteUtc = File.GetLastWriteTimeUtc(media),
+            SampleRate = 0,
+        });
+
+        Assert.Equal(0, indexer.GetOrIndex(id, media).SampleRate);   // nothing new to learn: kept as is
+        var repaired = indexer.GetOrIndex(id, media, () => new Formats.AudioInfo(44100, 3000));
+
+        Assert.Equal(44100, repaired.SampleRate);
+        Assert.Single(repaired.FileLoops);
+    }
+
+    [Fact]
     public void Indexer_RemoveDatabaseLoop()
     {
         var media = CopyFixture("legacy.flac");

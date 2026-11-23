@@ -137,6 +137,16 @@ public class LoopFileReaderTests
     }
 
     [Fact]
+    public void AudioInfoFromJellyfin_WinsOverTagLibrary()
+    {
+        // ATL does not report the sample rate of some real ALAC .m4a files; Jellyfin's ffprobe data is used instead.
+        var content = LoopFileReader.Read(Fixture("legacy.flac"), new AudioInfo(48000, 3000));
+
+        Assert.Equal(48000, content.SampleRate);
+        Assert.Equal(144000, content.TotalSamples);
+    }
+
+    [Fact]
     public void NoLoopMetadata_GivesNothing()
     {
         var content = LoopFileReader.Read(Fixture("no-loop.flac"));

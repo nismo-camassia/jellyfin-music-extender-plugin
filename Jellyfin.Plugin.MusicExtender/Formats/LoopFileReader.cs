@@ -55,13 +55,19 @@ public static class LoopFileReader
     /// Reads the loops of a media file.
     /// </summary>
     /// <param name="mediaPath">The path of the media file.</param>
+    /// <param name="knownInfo">Audio properties known from Jellyfin, preferred over the values read by ATL.</param>
     /// <returns>What was found in the file.</returns>
-    public static LoopFileContent Read(string mediaPath)
+    public static LoopFileContent Read(string mediaPath, AudioInfo? knownInfo = null)
     {
         var warnings = new List<string>();
         var track = new ATL.Track(mediaPath);
-        var sampleRate = (int)Math.Round(track.SampleRate);
-        var totalSamples = (long)Math.Round(track.DurationMs * sampleRate / 1000.0);
+        var sampleRate = knownInfo is { SampleRate: > 0 } ? knownInfo.SampleRate : (int)Math.Round(track.SampleRate);
+        var durationMs = knownInfo is { DurationMs: > 0 } ? knownInfo.DurationMs : track.DurationMs;
+        var totalSamples = (long)Math.Round(durationMs * sampleRate / 1000.0);
+        if (sampleRate <= 0)
+        {
+            warnings.Add("Unknown sample rate: loop positions cannot be converted to time.");
+        }
 
         // Custom tag names differ only by case between formats; ATL already strips the container specifics
         // (TXXX frames, ----:com.apple.iTunes: atoms, Vorbis comments).

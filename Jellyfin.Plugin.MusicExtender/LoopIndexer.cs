@@ -10,6 +10,7 @@ using Jellyfin.Plugin.MusicExtender.Loops;
 using Jellyfin.Plugin.MusicExtender.Storage;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.MusicExtender;
@@ -42,10 +43,11 @@ public sealed class LoopIndexer
     /// </summary>
     /// <param name="itemId">The item id.</param>
     /// <param name="path">The media file path.</param>
+    /// <param name="audioInfo">Provides the audio properties known by Jellyfin; only called when the file is read.</param>
     /// <returns>The up-to-date entry.</returns>
-    public TrackLoops GetOrIndex(Guid itemId, string path)
+    public TrackLoops GetOrIndex(Guid itemId, string path, Func<AudioInfo?>? audioInfo = null)
     {
-        var (track, changed) = Refresh(itemId, path);
+        var (track, changed) = Refresh(itemId, path, audioInfo);
         if (changed)
         {
             _store.Save();
@@ -81,7 +83,7 @@ public sealed class LoopIndexer
                 continue;
             }
 
-            var (track, changed) = Refresh(item.Id, item.Path);
+            var (track, changed) = Refresh(item.Id, item.Path, () => GetAudioInfo(item));
             if (changed)
             {
                 read++;
@@ -123,11 +125,12 @@ public sealed class LoopIndexer
     /// <param name="itemId">The item id.</param>
     /// <param name="path">The media file path.</param>
     /// <param name="loop">The loop; its origin is forced to <see cref="LoopOrigin.Database"/>.</param>
+    /// <param name="audioInfo">Provides the audio properties known by Jellyfin.</param>
     /// <returns>The updated entry.</returns>
-    public TrackLoops UpsertDatabaseLoop(Guid itemId, string path, LoopPoint loop)
+    public TrackLoops UpsertDatabaseLoop(Guid itemId, string path, LoopPoint loop, Func<AudioInfo?>? audioInfo = null)
     {
         ArgumentNullException.ThrowIfNull(loop);
-        var track = GetOrIndex(itemId, path);
+        var track = GetOrIndex(itemId, path, audioInfo);
         var loops = track.DatabaseLoops.Where(l => !string.Equals(l.Id, loop.Id, StringComparison.Ordinal));
         if (loop.IsDefault)
         {
@@ -146,10 +149,11 @@ public sealed class LoopIndexer
     /// <param name="itemId">The item id.</param>
     /// <param name="path">The media file path.</param>
     /// <param name="loopId">The loop id.</param>
+    /// <param name="audioInfo">Provides the audio properties known by Jellyfin.</param>
     /// <returns><c>true</c> if a database loop was removed.</returns>
-    public bool RemoveDatabaseLoop(Guid itemId, string path, string loopId)
+    public bool RemoveDatabaseLoop(Guid itemId, string path, string loopId, Func<AudioInfo?>? audioInfo = null)
     {
-        var track = GetOrIndex(itemId, path);
+        var track = GetOrIndex(itemId, path, audioInfo);
         var remaining = track.DatabaseLoops.Where(l => !string.Equals(l.Id, loopId, StringComparison.Ordinal)).ToList();
         if (remaining.Count == track.DatabaseLoops.Count)
         {
@@ -161,7 +165,20 @@ public sealed class LoopIndexer
         return true;
     }
 
-    private (TrackLoops Track, bool Changed) Refresh(Guid itemId, string path)
+    /// <summary>
+    /// Gets the audio properties of an item from Jellyfin's own analysis (ffprobe at library scan).
+    /// </summary>
+    /// <param name="item">The library item.</param>
+    /// <returns>The audio properties, or <c>null</c> if Jellyfin has none.</returns>
+    public static AudioInfo? GetAudioInfo(BaseItem item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        var sampleRate = item.GetMediaStreams().FirstOrDefault(s => s.Type == MediaStreamType.Audio)?.SampleRate ?? 0;
+        var durationMs = (item.RunTimeTicks ?? 0) / (double)TimeSpan.TicksPerMillisecond;
+        return sampleRate > 0 || durationMs > 0 ? new AudioInfo(sampleRate, durationMs) : null;
+    }
+
+    private (TrackLoops Track, bool Changed) Refresh(Guid itemId, string path, Func<AudioInfo?>? audioInfoProvider)
     {
         var existing = _store.Get(itemId);
 
@@ -178,10 +195,13 @@ public sealed class LoopIndexer
         }
 
         var lastWrite = GetLastWriteUtc(path);
+        var audioInfo = new Lazy<AudioInfo?>(() => audioInfoProvider?.Invoke());
         if (existing is not null
             && string.Equals(existing.Path, path, StringComparison.Ordinal)
             && existing.FileLastWriteUtc == lastWrite
-            && existing.SidecarLastWriteUtc == LoopFileReader.GetSidecarLastWriteUtc(path))
+            && existing.SidecarLastWriteUtc == LoopFileReader.GetSidecarLastWriteUtc(path)
+            // An entry stored without sample rate is repaired as soon as Jellyfin can tell it.
+            && (existing.SampleRate > 0 || audioInfo.Value is not { SampleRate: > 0 }))
         {
             return (existing, false);
         }
@@ -189,7 +209,7 @@ public sealed class LoopIndexer
         LoopFileContent content;
         try
         {
-            content = LoopFileReader.Read(path);
+            content = LoopFileReader.Read(path, audioInfo.Value);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
         {

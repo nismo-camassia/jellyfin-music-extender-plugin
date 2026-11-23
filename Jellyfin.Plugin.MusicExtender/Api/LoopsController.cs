@@ -63,7 +63,7 @@ public partial class LoopsController : ControllerBase
             return NotFound();
         }
 
-        return TrackLoopsDto.From(_indexer.GetOrIndex(audio.Id, audio.Path));
+        return TrackLoopsDto.From(_indexer.GetOrIndex(audio.Id, audio.Path, () => LoopIndexer.GetAudioInfo(audio)));
     }
 
     /// <summary>
@@ -96,7 +96,7 @@ public partial class LoopsController : ControllerBase
             var audio = GetAccessibleAudio(itemId);
             if (audio is not null)
             {
-                result.Add(TrackLoopsDto.From(_indexer.GetOrIndex(audio.Id, audio.Path)));
+                result.Add(TrackLoopsDto.From(_indexer.GetOrIndex(audio.Id, audio.Path, () => LoopIndexer.GetAudioInfo(audio))));
             }
         }
 
@@ -137,7 +137,7 @@ public partial class LoopsController : ControllerBase
             return NotFound();
         }
 
-        var track = _indexer.GetOrIndex(audio.Id, audio.Path);
+        var track = _indexer.GetOrIndex(audio.Id, audio.Path, () => LoopIndexer.GetAudioInfo(audio));
         if (input.End <= input.Start)
         {
             return BadRequest("The loop end must be after its start.");
@@ -159,7 +159,7 @@ public partial class LoopsController : ControllerBase
             IsDefault = input.IsDefault,
             Origin = LoopOrigin.Database,
         };
-        return TrackLoopsDto.From(_indexer.UpsertDatabaseLoop(audio.Id, audio.Path, loop));
+        return TrackLoopsDto.From(_indexer.UpsertDatabaseLoop(audio.Id, audio.Path, loop, () => LoopIndexer.GetAudioInfo(audio)));
     }
 
     /// <summary>
@@ -184,12 +184,12 @@ public partial class LoopsController : ControllerBase
             return NotFound();
         }
 
-        if (_indexer.RemoveDatabaseLoop(audio.Id, audio.Path, loopId))
+        if (_indexer.RemoveDatabaseLoop(audio.Id, audio.Path, loopId, () => LoopIndexer.GetAudioInfo(audio)))
         {
             return NoContent();
         }
 
-        var track = _indexer.GetOrIndex(audio.Id, audio.Path);
+        var track = _indexer.GetOrIndex(audio.Id, audio.Path, () => LoopIndexer.GetAudioInfo(audio));
         return track.FileLoops.Any(l => string.Equals(l.Id, loopId, StringComparison.Ordinal))
             ? Conflict("This loop is stored in the media file, which the plugin does not modify.")
             : NotFound();
