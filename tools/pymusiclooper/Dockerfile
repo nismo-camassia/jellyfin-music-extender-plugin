@@ -10,7 +10,7 @@ RUN apt-get update \
 RUN pip install --no-cache-dir pymusiclooper==3.7.0
 
 # Helper scripts (see each file's docstring)
-COPY refine.py /opt/tools/refine.py
+COPY refine.py format_offsets.py /opt/tools/
 
 WORKDIR /work
 ENTRYPOINT ["pymusiclooper"]
