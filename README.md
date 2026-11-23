@@ -41,6 +41,23 @@ docker compose up -d   # l'assistant de configuration se relance
 
 Le plugin compilé (`artifacts/`) et ta musique ne sont pas touchés.
 
+### Bibliothèque de test avec des boucles
+
+Le dossier `dev/loops`, qui contient les copies taguées produites par les outils de `tools/pymusiclooper`, est monté en lecture seule sur `/loops-test`. Pour que Jellyfin le voie, crée dans le tableau de bord une bibliothèque **Musique** qui pointe vers `/loops-test`. La tâche *Music Extender → Index loop points* lit ensuite les boucles. Elle se lance aussi au démarrage du serveur et toutes les 12 h.
+
+## Tests
+
+```sh
+dotnet test
+```
+
+Les fichiers audio de test se trouvent dans `tests/Jellyfin.Plugin.MusicExtender.Tests/Fixtures`. La commande pour les regénérer est en tête de `tools/fixtures/make_fixtures.py`.
+
+## Documentation
+
+- [Format des données de boucle](docs/loop-format.md) : les tags, le fichier compagnon et l'ordre de lecture.
+- [Architecture du code](docs/architecture.md) : l'organisation du plugin, l'API et les tests.
+
 ## Licence
 
 GPLv3, comme le template de plugin Jellyfin.
