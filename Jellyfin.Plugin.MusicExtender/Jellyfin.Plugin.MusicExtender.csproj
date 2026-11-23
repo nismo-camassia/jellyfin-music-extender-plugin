@@ -16,6 +16,10 @@
     <PackageReference Include="Jellyfin.Model" Version="12.4.0">
       <ExcludeAssets>runtime</ExcludeAssets>
     </PackageReference>
+    <!-- Tag reading. Jellyfin 12.4 ships ATL.dll (same version): use its copy, don't bundle ours. -->
+    <PackageReference Include="z440.atl.core" Version="7.18.0">
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
   </ItemGroup>
 
   <ItemGroup>

@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "loops": [
+    {
+      "name": "From sidecar",
+      "start": 11025,
+      "end": 99225
+    }
+  ]
+}
