@@ -6,3 +6,6 @@ artifacts/
 
 # Local Jellyfin test server data (docker-compose)
 dev/
+
+# Per-machine settings (MUSIC_DIR)
+.env
