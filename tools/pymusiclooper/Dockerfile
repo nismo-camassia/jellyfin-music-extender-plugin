@@ -17,7 +17,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Helper scripts (see each file's docstring)
-COPY pymusiclooper/refine.py pymusiclooper/format_offsets.py /opt/tools/
+COPY pymusiclooper/refine.py pymusiclooper/format_offsets.py pymusiclooper/detect_library.py /opt/tools/
 COPY fixtures/make_fixtures.py /opt/tools/
 
 WORKDIR /work
