@@ -7,7 +7,14 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir pymusiclooper==3.7.0
+# pytaglib has no prebuilt wheel for linux/arm64 (Apple Silicon): build it with g++ and the TagLib headers,
+# then remove the compiler to keep the image small (the TagLib runtime, libtag2, stays).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends g++ libtag-dev \
+    && pip install --no-cache-dir pymusiclooper==3.7.0 \
+    && apt-get purge -y g++ libtag-dev && apt-get autoremove -y \
+    && apt-get install -y --no-install-recommends libtag2 \
+    && rm -rf /var/lib/apt/lists/*
 
 # Helper scripts (see each file's docstring)
 COPY pymusiclooper/refine.py pymusiclooper/format_offsets.py /opt/tools/
