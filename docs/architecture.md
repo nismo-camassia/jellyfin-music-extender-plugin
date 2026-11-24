@@ -1,107 +1,112 @@
-# Architecture du code
+# Code architecture
 
-Ce document décrit l'état de la v1 : le format des données (#3), le stockage et l'API (#4), et l'indexation (#5). Le lecteur web (#7), la détection automatique (#6) et l'éditeur (#8) viendront ensuite.
+*English · [Français](architecture.fra.md)*
 
-## Vue d'ensemble
+This document describes the state of v1: the data format (#3), storage and API (#4), and indexing (#5). The web player (#7), automatic detection (#6) and the editor (#8) will come next.
+
+## Overview
 
 ```
                       ┌─────────────────────────── Plugin (Jellyfin.Plugin.MusicExtender) ───────────────────────────┐
                       │                                                                                              │
  jellyfin-web ──HTTP──┼─► Api/LoopsController ──┐                                                                    │
- (plus tard #7)       │                          ├─► LoopIndexer ──► Formats/LoopFileReader ──► fichier audio (lecture)│
- Tableau de bord ─────┼─► Tasks/IndexLoopsTask ──┘        │               ├─ LoopDocument   (tag LOOPS, .loops.json)  │
- (tâches planifiées)  │                                   │               └─ LegacyLoopTags (LOOPSTART/LOOPLENGTH…)    │
+ (later, #7)          │                          ├─► LoopIndexer ──► Formats/LoopFileReader ──► audio file (read only) │
+ Dashboard ───────────┼─► Tasks/IndexLoopsTask ──┘        │               ├─ LoopDocument   (LOOPS tag, .loops.json)  │
+ (scheduled tasks)    │                                   │               └─ LegacyLoopTags (LOOPSTART/LOOPLENGTH…)    │
                       │                                   ▼                                                          │
                       │                          Storage/ILoopStore ──► JsonLoopStore ──► /config/data/musicextender/  │
                       │                                                                         loops.json             │
                       └──────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-**Le plugin lit les fichiers audio, mais ne les modifie jamais** (voir le principe de #6). Tout ce qui est créé dans Jellyfin va dans le stockage du plugin.
+**The plugin reads audio files but never modifies them** (see the principle in #6). Everything created in Jellyfin goes into the plugin's storage.
 
-## Les dossiers
+## Folders
 
-### `Loops/` : le modèle
-Les données manipulées partout, sans aucune dépendance à Jellyfin.
+### `Loops/`: the model
+The data used everywhere, with no dependency on Jellyfin.
 
-| Fichier | Rôle |
+| File | Role |
 |---|---|
-| `LoopPoint.cs` | Une boucle : `Start`/`End` en échantillons, `XfadeMs`, `Source` (manual/auto), `Score`, `IsDefault`, `Origin`. |
-| `TrackLoops.cs` | Tout ce qui est stocké pour un morceau : chemin, dates des fichiers, fréquence, **deux listes de boucles** (`FileLoops` lues dans le fichier, `DatabaseLoops` créées dans Jellyfin) et les avertissements. `GetEffectiveLoops()` fusionne les deux listes. |
-| `LoopEnums.cs` | `LoopSource` (manual/auto), `LoopOrigin` (file/database), `LoopFileSource` (sidecar/tag JSON/tags historiques). |
+| `LoopPoint.cs` | A loop: `Start`/`End` in samples, `XfadeMs`, `Source` (manual/auto), `Score`, `IsDefault`, `Origin`. |
+| `TrackLoops.cs` | Everything stored for a track: path, file dates, sample rate, **two loop lists** (`FileLoops` read from the file, `DatabaseLoops` created in Jellyfin) and warnings. `GetEffectiveLoops()` merges both lists. |
+| `LoopEnums.cs` | `LoopSource` (manual/auto), `LoopOrigin` (file/database), `LoopFileSource` (sidecar/JSON tag/legacy tags). |
 
-**Pourquoi deux listes ?** La réindexation d'un fichier remplace `FileLoops`, mais ne touche **jamais** `DatabaseLoops`. Une boucle créée dans Jellyfin avec le même `Id` qu'une boucle du fichier la **remplace** à l'affichage : c'est ainsi qu'on « corrige » une boucle d'un fichier sans modifier ce fichier.
+**Why two lists?** Re-indexing a file replaces `FileLoops` but **never** touches `DatabaseLoops`. A loop created in Jellyfin with the same `Id` as a loop from the file **replaces** it when displayed: this is how a file's loop is "corrected" without modifying the file.
 
-### `Formats/` : la lecture des fichiers
-Elle applique la spécification [loop-format.md](loop-format.md).
+### `Formats/`: reading files
+It implements the [loop-format.md](loop-format.md) specification.
 
-| Fichier | Rôle |
+| File | Role |
 |---|---|
-| `LoopFileReader.cs` | Point d'entrée. Lit le fichier avec **ATL** (fourni par Jellyfin), puis cherche les boucles dans l'ordre : fichier compagnon, puis tag `LOOPS`, puis tags historiques. Valide les boucles (pas de fin au-delà de la durée du fichier). |
-| `LoopDocument.cs` | Lit le document JSON (tag `LOOPS` et `.loops.json`). Gère la version et **remet les positions à l'échelle** si le document a été écrit pour une autre fréquence. |
-| `LegacyLoopTags.cs` | Lit `LOOPSTART`/`LOOP_START`, `LOOPLENGTH`/`LOOP_LENGTH`, `LOOPEND`/`LOOP_END`. Un entier est un nombre d'échantillons, un décimal est une durée en secondes. |
-| `LoopFileContent.cs` | Le résultat d'une lecture. |
+| `LoopFileReader.cs` | Entry point. Reads the file with **ATL** (provided by Jellyfin), then looks for loops in order: sidecar file, then `LOOPS` tag, then legacy tags. Validates the loops (no end past the duration of the file). |
+| `LoopDocument.cs` | Reads the JSON document (`LOOPS` tag and `.loops.json`). Handles the version and **rescales positions** if the document was written for another sample rate. |
+| `LegacyLoopTags.cs` | Reads `LOOPSTART`/`LOOP_START`, `LOOPLENGTH`/`LOOP_LENGTH`, `LOOPEND`/`LOOP_END`. An integer is a number of samples, a decimal is a duration in seconds. |
+| `AudioInfo.cs` | Sample rate and duration known by Jellyfin (see below). |
+| `LoopFileContent.cs` | The result of a read. |
 
-ATL présente les tags personnalisés sous le même nom quel que soit le format (Vorbis comments, `TXXX` du MP3, atomes iTunes du M4A). Un seul code de lecture suffit donc pour tous les formats. Ça a été vérifié sur les fichiers de test.
+ATL exposes custom tags under the same name whatever the format (Vorbis comments, MP3 `TXXX` frames, iTunes atoms in M4A), so a single reading code serves every format. This was checked on the test files.
 
-**La fréquence d'échantillonnage et la durée viennent en priorité de Jellyfin** (`AudioInfo`, issu de l'analyse ffprobe faite au scan de la bibliothèque), et ATL ne sert qu'en secours. ATL renvoie en effet une fréquence de 0 pour certains vrais fichiers ALAC `.m4a` (constaté sur l'album *Persona 5 Scramble*), alors que ffprobe décode les fichiers exactement comme la lecture.
+**Sample rate and duration come first from Jellyfin** (`AudioInfo`, from the ffprobe analysis done at library scan), and ATL is only a fallback. ATL returns a sample rate of 0 for some real ALAC `.m4a` files (seen on the *Persona 5 Scramble* album), whose MP4 header stores the rate as a plain integer instead of 16.16 fixed point, whereas ffprobe decodes files exactly like playback does.
 
-### `Storage/` : le stockage
-| Fichier | Rôle |
+### `Storage/`: storage
+| File | Role |
 |---|---|
-| `ILoopStore.cs` | L'interface du stockage. Le reste du code ne dépend que d'elle. |
-| `JsonLoopStore.cs` | Implémentation v1 : tout en mémoire, enregistré dans **un fichier JSON** (`<données Jellyfin>/musicextender/loops.json`). L'écriture passe par un fichier temporaire, pour qu'un arrêt brutal ne laisse jamais un fichier à moitié écrit. Un fichier illisible est mis de côté (`.corrupt-…`) au lieu d'être écrasé. |
+| `ILoopStore.cs` | The storage interface. The rest of the code only depends on it. |
+| `JsonLoopStore.cs` | v1 implementation: everything in memory, saved to **one JSON file** (`<Jellyfin data>/musicextender/loops.json`). Writes go through a temporary file, so a crash never leaves a half-written file. An unreadable file is set aside (`.corrupt-…`) instead of being overwritten. |
 
-Le fichier JSON suffit pour des dizaines de milliers de morceaux et ne demande aucune dépendance. Si besoin, on pourra le remplacer par du SQLite (également fourni par Jellyfin) en écrivant une autre implémentation d'`ILoopStore`.
+The JSON file is enough for tens of thousands of tracks and needs no dependency. If needed, it can be replaced by SQLite (also provided by Jellyfin) by writing another `ILoopStore` implementation.
 
-### `LoopIndexer.cs` : le service central
-L'API et la tâche planifiée passent toutes les deux par lui.
-- `GetOrIndex(itemId, path)` : renvoie les boucles d'un morceau. Il relit le fichier **seulement si** le fichier audio ou son fichier compagnon a changé (dates de modification). L'API fonctionne donc même avant le premier passage de la tâche.
-- `IndexAllAsync(...)` : parcourt tous les morceaux des bibliothèques. Il est incrémental, et enregistre le stockage tous les 500 fichiers lus.
-- **Il rattache les boucles par le chemin du fichier** : si l'identifiant Jellyfin d'un morceau change (bibliothèque reconstruite), les boucles sont retrouvées par le chemin et rattachées au nouvel identifiant (voir #4).
-- `UpsertDatabaseLoop` / `RemoveDatabaseLoop` : les écritures faites dans Jellyfin. Il ne peut y avoir qu'une seule boucle par défaut.
+### `LoopIndexer.cs`: the central service
+Both the API and the scheduled task go through it.
+- `GetOrIndex(itemId, path, audioInfo)`: returns the loops of a track. It reads the file again **only if** the audio file or its sidecar file has changed (modification dates), so the API works even before the task's first run. Jellyfin's audio information is only fetched when a file is actually read.
+- `IndexAllAsync(...)`: goes through every track of the libraries. It is incremental, and saves the store every 500 files read.
+- **It re-attaches loops by file path**: if a track's Jellyfin id changes (rebuilt library), its loops are found by path and attached to the new id (see #4).
+- **It repairs entries stored without a sample rate** as soon as Jellyfin can provide it.
+- `UpsertDatabaseLoop` / `RemoveDatabaseLoop`: changes made in Jellyfin. There can be only one default loop.
 
-### `Api/` : l'API REST (#4)
-| Méthode | Route | Droits | Rôle |
+### `Api/`: REST API (#4)
+| Method | Route | Access | Role |
 |---|---|---|---|
-| GET | `/MusicExtender/Items/{itemId}/Loops` | utilisateur connecté ayant accès au morceau | Les boucles d'un morceau |
-| GET | `/MusicExtender/Loops?ids=a,b,c` | idem | Les boucles de plusieurs morceaux (une file de lecture), 500 au maximum |
-| PUT | `/MusicExtender/Items/{itemId}/Loops/{loopId}` | **admin** | Créer ou remplacer une boucle (dans Jellyfin seulement) |
-| DELETE | `/MusicExtender/Items/{itemId}/Loops/{loopId}` | **admin** | Supprimer une boucle créée dans Jellyfin. Renvoie `409` pour une boucle du fichier. |
+| GET | `/MusicExtender/Items/{itemId}/Loops` | signed-in user with access to the track | Loops of a track |
+| GET | `/MusicExtender/Loops?ids=a,b,c` | same | Loops of several tracks (a play queue), 500 at most |
+| PUT | `/MusicExtender/Items/{itemId}/Loops/{loopId}` | **admin** | Create or replace a loop (in Jellyfin only) |
+| DELETE | `/MusicExtender/Items/{itemId}/Loops/{loopId}` | **admin** | Delete a loop created in Jellyfin. Returns `409` for a loop from the file. |
 
-Chaque boucle est renvoyée **en échantillons, en secondes et en ticks Jellyfin** (unité de 100 ns des positions de lecture), avec la fréquence d'échantillonnage du fichier. Le lecteur web n'aura donc aucun calcul à faire.
+Each loop is returned **in samples, seconds and Jellyfin ticks** (the 100 ns unit of playback positions), with the sample rate of the file, so the web player has no conversion to do.
 
-L'accès est vérifié par `ILibraryManager.GetItemById<Audio>(id, userId)`, qui applique les droits de Jellyfin (bibliothèques autorisées, contrôle parental). Un morceau inaccessible renvoie `404`, comme un morceau inexistant.
+Access is checked by `ILibraryManager.GetItemById<Audio>(id, userId)`, which applies Jellyfin's permissions (allowed libraries, parental control). An inaccessible track returns `404`, like a missing one.
 
-Les écritures sont réservées aux admins pour l'instant. Qui peut modifier les boucles est une question ouverte de #8.
+Writes are restricted to admins for now. Who may edit loops is an open question of #8.
 
-### `Tasks/IndexLoopsTask.cs` : la tâche planifiée (#5)
-« Index loop points », dans la catégorie « Music Extender » du tableau de bord. Elle tourne au démarrage du serveur et toutes les 12 h, et appelle `LoopIndexer.IndexAllAsync`.
+### `Tasks/IndexLoopsTask.cs`: the scheduled task (#5)
+"Index loop points", in the "Music Extender" category of the dashboard. It runs at server startup and every 12 hours, and calls `LoopIndexer.IndexAllAsync`.
 
 ### `PluginServiceRegistrator.cs`
-Il enregistre les services dans Jellyfin : `ILoopStore` (un seul pour tout le serveur, pointant vers le dossier de données de Jellyfin) et `LoopIndexer`. Le contrôleur et la tâche sont découverts automatiquement par Jellyfin.
+It registers the services in Jellyfin: `ILoopStore` (a single one for the whole server, pointing to Jellyfin's data folder) and `LoopIndexer`. Jellyfin discovers the controller and the task automatically.
 
-## Les dépendances
+## Dependencies
 
-| Bibliothèque | Utilisation | Livrée avec le plugin ? |
+| Library | Use | Shipped with the plugin? |
 |---|---|---|
-| Jellyfin.Controller / Jellyfin.Model 12.4.0 | API des plugins | Non, fournies par Jellyfin |
-| ATL (`z440.atl.core`) 7.18.0 | Lecture des tags | **Non**, Jellyfin 12.4 embarque la même version |
+| Jellyfin.Controller / Jellyfin.Model 12.4.0 | Plugin API | No, provided by Jellyfin |
+| ATL (`z440.atl.core`) 7.18.0 | Tag reading | **No**, Jellyfin 12.4 ships the same version |
 
-**Le plugin ne livre que sa propre DLL** : aucune dépendance supplémentaire, et pas de Python (voir #6).
+**The plugin only ships its own DLL**: no extra dependency, and no Python (see #6).
 
-## Les tests (`tests/Jellyfin.Plugin.MusicExtender.Tests`)
+## Tests (`tests/Jellyfin.Plugin.MusicExtender.Tests`)
 
 ```sh
 dotnet test
 ```
 
-- **Fichiers de test** (`Fixtures/`) : des sons synthétiques de 3 s, dans chaque format (FLAC, OGG, Opus, ALAC, AAC, MP3), avec toutes les variantes de tags. Ils sont générés par `tools/fixtures/make_fixtures.py` dans le conteneur d'outils (la commande est dans le script). Ce ne sont pas des morceaux du commerce, donc on peut les verser dans le dépôt.
-- `LoopFileReaderTests` : la lecture de chaque format et de chaque variante, l'ordre de priorité, la remise à l'échelle, les boucles invalides.
-- `LoopModelTests` : l'analyse des valeurs, la fusion fichier / base, les conversions en secondes et en ticks.
-- `StoreAndIndexerTests` : la persistance, le stockage corrompu, la relecture incrémentale, la détection d'un nouveau fichier compagnon, le rattachement par chemin, la conservation des boucles de la base.
+- **Test files** (`Fixtures/`): 3-second synthetic tones in every format (FLAC, OGG, Opus, ALAC, AAC, MP3), with every tag variant. They are generated by `tools/fixtures/make_fixtures.py` in the tools container (the command is in the script). They are not commercial tracks, so they can live in the repository.
+- `LoopFileReaderTests`: reading every format and variant, the priority order, rescaling, invalid loops, Jellyfin's audio information taking precedence.
+- `LoopModelTests`: value parsing, file/database merging, conversions to seconds and ticks.
+- `StoreAndIndexerTests`: persistence, corrupt store, incremental reading, detection of a new sidecar file, re-attachment by path, database loops kept, repair of entries without a sample rate.
 
-## Ce qui reste à faire pour la v1
-- **#7, le lecteur web** : l'injection du script et le moteur de boucle côté client, qui utilisera `GET /MusicExtender/Loops?ids=…`.
-- **#9, le test dans les navigateurs**, avant de figer le moteur de boucle.
-- Les points de #4 pas encore traités : l'**export et l'import JSON** des boucles, et une empreinte plus robuste que le chemin (empreinte audio, ID MusicBrainz).
+## What remains for v1
+- **#7, the web player**: script injection and the client-side loop engine, which will use `GET /MusicExtender/Loops?ids=…`.
+- **#9, the browser test**, before freezing the loop engine.
+- The points of #4 not handled yet: **JSON export and import** of loops, and an identity more robust than the path (audio fingerprint, MusicBrainz ID).
+- Running the indexing automatically after a library scan (#5).

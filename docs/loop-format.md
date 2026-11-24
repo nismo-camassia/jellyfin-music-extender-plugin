@@ -1,25 +1,27 @@
-# Format des données de boucle — v1
+# Loop data format — v1
 
-Ce document décrit comment Music Extender représente les points de boucle d'un morceau, dans les fichiers et dans l'API. Il répond au ticket #3.
+*English · [Français](loop-format.fra.md)*
 
-## Modèle d'une boucle
+This document describes how Music Extender represents the loop points of a track, in files and in the API. It answers issue #3.
 
-| Champ | Type | Obligatoire | Description |
+## Loop model
+
+| Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | texte | non | Identifiant stable dans le morceau. S'il est absent, le lecteur en génère un (`loop-1`, `loop-2`…). |
-| `name` | texte | non | Nom affiché. |
-| `start` | entier | **oui** | Début de la boucle, **en échantillons**. |
-| `end` | entier | **oui** | Fin de la boucle, en échantillons, exclue. `start < end`. |
-| `xfadeMs` | entier | non | Durée du fondu enchaîné au raccord, en millisecondes. `0` par défaut. |
-| `source` | `"auto"` ou `"manual"` | non | Origine de la boucle. `"manual"` par défaut. Une détection automatique ne remplace jamais une boucle `manual`. |
-| `score` | décimal | non | Score de confiance, pour les boucles `auto` seulement. |
-| `default` | booléen | non | Boucle utilisée quand l'utilisateur n'en choisit pas. Au plus une par morceau. Si aucune n'est marquée, c'est la première. |
+| `id` | string | no | Stable identifier within the track. If missing, the reader generates one (`loop-1`, `loop-2`…). |
+| `name` | string | no | Display name. |
+| `start` | integer | **yes** | Start of the loop, **in samples**. |
+| `end` | integer | **yes** | End of the loop, in samples, exclusive. `start < end`. |
+| `xfadeMs` | integer | no | Crossfade duration at the seam, in milliseconds. Defaults to `0`. |
+| `source` | `"auto"` or `"manual"` | no | How the loop was created. Defaults to `"manual"`. Automatic detection never replaces a `manual` loop. |
+| `score` | decimal | no | Confidence score, for `auto` loops only. |
+| `default` | boolean | no | Loop used when the user does not pick one. At most one per track. If none is marked, the first loop is used. |
 
-**Les positions sont exprimées dans la fréquence d'échantillonnage du fichier tel qu'il est décodé**, par exemple 48 000 Hz pour un Opus, quelle que soit la source.
+**Positions are expressed at the sample rate of the file as it is decoded**, e.g. 48,000 Hz for an Opus file, whatever the source.
 
-## Document JSON
+## JSON document
 
-Le même document sert pour le tag `LOOPS` et pour le fichier compagnon :
+The same document is used for the `LOOPS` tag and for the sidecar file:
 
 ```json
 {
@@ -32,35 +34,35 @@ Le même document sert pour le tag `LOOPS` et pour le fichier compagnon :
 }
 ```
 
-- `version` : version du format, `1`. Un document d'une version supérieure inconnue est ignoré.
-- `sampleRate` (facultatif) : la fréquence dans laquelle les positions ont été calculées. **Si elle diffère de celle du fichier** (par exemple un fichier converti de 44,1 kHz en 48 kHz), les positions sont **mises à l'échelle** proportionnellement, et un avertissement est signalé.
+- `version`: format version, `1`. A document with an unknown higher version is ignored.
+- `sampleRate` (optional): the sample rate the positions were computed for. **If it differs from the file's** (e.g. a file converted from 44.1 kHz to 48 kHz), positions are **rescaled** proportionally and a warning is reported.
 
-## Où sont lues les boucles
+## Where loops are read from
 
-Les boucles d'un fichier sont lues dans l'ordre suivant. **La première source trouvée l'emporte**, et les suivantes sont ignorées :
+The loops of a file are read in the following order. **The first source found wins**, and the next ones are ignored:
 
-1. **Le fichier compagnon** `<nom du fichier sans extension>.loops.json`, à côté du fichier audio.
-2. **Le tag `LOOPS`**, qui contient le document JSON. S'il est illisible, il est ignoré avec un avertissement.
-3. **Les tags historiques**, compatibles avec foobar2000, RPG Maker et PyMusicLooper. Ils sont insensibles à la casse :
-   - début : `LOOPSTART` ou `LOOP_START` ;
-   - longueur : `LOOPLENGTH` ou `LOOP_LENGTH` ;
-   - fin : `LOOPEND` ou `LOOP_END`, en position absolue ;
-   - un entier est un nombre d'échantillons ; un nombre décimal avec un point (`1.5`) est une durée en secondes ;
-   - si ni la longueur ni la fin ne sont présentes, la boucle va jusqu'à la fin du morceau.
+1. **The sidecar file** `<file name without extension>.loops.json`, next to the audio file.
+2. **The `LOOPS` tag**, containing the JSON document. If it cannot be parsed, it is ignored with a warning.
+3. **The legacy tags**, compatible with foobar2000, RPG Maker and PyMusicLooper. They are case-insensitive:
+   - start: `LOOPSTART` or `LOOP_START`;
+   - length: `LOOPLENGTH` or `LOOP_LENGTH`;
+   - end: `LOOPEND` or `LOOP_END`, as an absolute position;
+   - an integer is a number of samples; a decimal number with a dot (`1.5`) is a duration in seconds;
+   - if neither length nor end is present, the loop runs until the end of the track.
 
-### Emplacement des tags selon le format
-| Format | Emplacement |
+### Tag location per format
+| Format | Location |
 |---|---|
-| FLAC, OGG Vorbis, Opus | Vorbis comments : `LOOPSTART=…` |
-| MP3 | Frame ID3v2 `TXXX` avec la description `LOOPSTART` |
-| M4A / MP4 | Atome iTunes personnalisé `----:com.apple.iTunes:LOOPSTART`. Ne pas utiliser les métadonnées QuickTime `mdta`, voir #2. |
+| FLAC, OGG Vorbis, Opus | Vorbis comments: `LOOPSTART=…` |
+| MP3 | ID3v2 `TXXX` frame with description `LOOPSTART` |
+| M4A / MP4 | Custom iTunes atom `----:com.apple.iTunes:LOOPSTART`. Do not use QuickTime `mdta` metadata, see #2. |
 
 ## Validation
 
-Une boucle est **rejetée**, avec un avertissement, si `start < 0`, si `end <= start`, ou si `end` dépasse la durée du fichier de plus de 0,1 s. Ce dernier cas signale souvent des tags restés sur un fichier converti, voir #3.
+A loop is **rejected**, with a warning, if `start < 0`, if `end <= start`, or if `end` goes more than 0.1 s past the end of the file. The last case often reveals tags left on a converted file, see #3.
 
-## Origine d'une boucle (dans le plugin)
+## Loop origin (inside the plugin)
 
-Dans le plugin, chaque boucle porte aussi une **origine**, qui n'est pas stockée dans les fichiers :
-- `file` : lue dans un fichier, compagnon ou tags. Remplacée à chaque réindexation du fichier.
-- `database` : créée dans Jellyfin, via l'API ou l'éditeur. Jamais modifiée par l'indexation.
+Inside the plugin, each loop also has an **origin**, which is not stored in files:
+- `file`: read from a file, sidecar or tags. Replaced each time the file is indexed again.
+- `database`: created in Jellyfin, through the API or the editor. Never changed by indexing.

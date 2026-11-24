@@ -1,49 +1,51 @@
 # Jellyfin Music Extender
 
-Plugin Jellyfin qui stocke des points de boucle dans les morceaux audio et permet au lecteur web de les répéter (A-B repeat) pour atteindre une durée choisie : 5, 10, 15 min…
+*English · [Français](README.fra.md)*
 
-Contexte et architecture : voir le [ticket #1](https://github.com/nismo-camassia/jellyfin-music-extender-plugin/issues/1).
+A Jellyfin plugin that stores loop points for audio tracks, so that the web player can repeat them (A-B repeat) until a chosen duration is reached: 5, 10, 15 minutes…
 
-## Prérequis
+Background and design: see [issue #1](https://github.com/nismo-camassia/jellyfin-music-extender-plugin/issues/1).
 
-- [SDK .NET 10](https://dotnet.microsoft.com/download/dotnet/10.0)
-- Docker Desktop, pour le serveur de test local
+## Requirements
 
-Le plugin cible **Jellyfin 12.4**.
+- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
+- Docker Desktop, for the local test server
 
-## Développer
+The plugin targets **Jellyfin 12.4**.
+
+## Development
 
 ```sh
-# 1. Compiler le plugin dans artifacts/plugin
+# 1. Build the plugin into artifacts/plugin
 dotnet publish Jellyfin.Plugin.MusicExtender -c Debug -o artifacts/plugin
 
-# 2. Lancer le serveur de test (http://localhost:8096)
-#    MUSIC_DIR désigne le dossier de musique monté en lecture seule sur /music
-MUSIC_DIR=/chemin/vers/musique docker compose up -d
+# 2. Start the test server (http://localhost:8096)
+#    MUSIC_DIR is the music folder, mounted read-only on /music
+MUSIC_DIR=/path/to/music docker compose up -d
 
-# 3. Après chaque nouvelle compilation
+# 3. After each new build
 docker compose restart
 ```
 
-Au lieu de passer `MUSIC_DIR` à chaque lancement, tu peux le définir une fois pour toutes dans un fichier `.env` à la racine du repo (non versionné) :
+Instead of passing `MUSIC_DIR` every time, you can set it once in a `.env` file at the root of the repository (not versioned):
 
 ```sh
-MUSIC_DIR=C:/Users/moi/Music
+MUSIC_DIR=C:/Users/me/Music
 ```
 
-Les données du serveur de test se trouvent dans `dev/`, qui n'est pas versionné. Pour repartir de zéro :
+The test server data lives in `dev/`, which is not versioned. To start over:
 
 ```sh
 docker compose down
 rm -rf dev
-docker compose up -d   # l'assistant de configuration se relance
+docker compose up -d   # the setup wizard runs again
 ```
 
-Le plugin compilé (`artifacts/`) et ta musique ne sont pas touchés.
+The built plugin (`artifacts/`) and your music are left untouched.
 
-### Bibliothèque de test avec des boucles
+### Test library with loops
 
-Le dossier `dev/loops`, qui contient les copies taguées produites par les outils de `tools/pymusiclooper`, est monté en lecture seule sur `/loops-test`. Pour que Jellyfin le voie, crée dans le tableau de bord une bibliothèque **Musique** qui pointe vers `/loops-test`. La tâche *Music Extender → Index loop points* lit ensuite les boucles. Elle se lance aussi au démarrage du serveur et toutes les 12 h.
+The `dev/loops` folder, which holds the tagged copies produced by the tools in `tools/pymusiclooper`, is mounted read-only on `/loops-test`. To let Jellyfin see it, create a **Music** library pointing to `/loops-test` in the dashboard. The *Music Extender → Index loop points* task then reads the loops. It also runs at server startup and every 12 hours.
 
 ## Tests
 
@@ -51,24 +53,26 @@ Le dossier `dev/loops`, qui contient les copies taguées produites par les outil
 dotnet test
 ```
 
-Les fichiers audio de test se trouvent dans `tests/Jellyfin.Plugin.MusicExtender.Tests/Fixtures`. La commande pour les regénérer est en tête de `tools/fixtures/make_fixtures.py`.
+The audio test files are in `tests/Jellyfin.Plugin.MusicExtender.Tests/Fixtures`. The command to regenerate them is at the top of `tools/fixtures/make_fixtures.py`.
 
-## Compilation automatique (CI)
+## Continuous integration
 
-À chaque push et à chaque pull request, le workflow [`.github/workflows/build.yaml`](.github/workflows/build.yaml) compile le plugin, lance les tests et publie un artefact `music-extender-<version>` qui contient la DLL. Le workflow tourne sur Gitea Actions comme sur GitHub Actions.
+On every push, the [`.github/workflows/build.yaml`](.github/workflows/build.yaml) workflow builds the plugin, runs the tests and publishes a `music-extender-<version>` artifact containing the DLL. It runs on both Gitea Actions and GitHub Actions.
 
-**Installer une compilation sur un autre serveur Jellyfin 12.4 :**
-1. Télécharger l'artefact depuis l'onglet *Actions* du dépôt, à la page du run concerné.
-2. Le décompresser dans `<données Jellyfin>/plugins/MusicExtender/`, par exemple `/config/plugins/MusicExtender/` avec Docker.
-3. Redémarrer Jellyfin.
+Pull request titles must follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat: …`, `fix(api): …`), which [`.github/workflows/pr-title.yaml`](.github/workflows/pr-title.yaml) checks.
 
-La version est `0.1.0.<numéro du run>`, visible dans *Tableau de bord → Extensions*.
+**Installing a build on another Jellyfin 12.4 server:**
+1. Download the artifact from the *Actions* tab of the repository, on the page of the run.
+2. Unzip it into `<Jellyfin data>/plugins/MusicExtender/`, e.g. `/config/plugins/MusicExtender/` with Docker.
+3. Restart Jellyfin.
+
+The version is `0.1.0.<run number>`, shown in *Dashboard → Plugins*.
 
 ## Documentation
 
-- [Format des données de boucle](docs/loop-format.md) : les tags, le fichier compagnon et l'ordre de lecture.
-- [Architecture du code](docs/architecture.md) : l'organisation du plugin, l'API et les tests.
+- [Loop data format](docs/loop-format.md): tags, sidecar file and reading order.
+- [Code architecture](docs/architecture.md): how the plugin is organized, the API and the tests.
 
-## Licence
+## License
 
-GPLv3, comme le template de plugin Jellyfin.
+GPLv3, like the Jellyfin plugin template.
