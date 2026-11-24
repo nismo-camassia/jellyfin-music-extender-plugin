@@ -47,6 +47,15 @@ The built plugin (`artifacts/`) and your music are left untouched.
 
 The `dev/loops` folder, which holds the tagged copies produced by the tools in `tools/pymusiclooper`, is mounted read-only on `/loops-test`. To let Jellyfin see it, create a **Music** library pointing to `/loops-test` in the dashboard. The *Music Extender → Index loop points* task then reads the loops. It also runs at server startup and every 12 hours.
 
+To fill it from your own music, detect loops for a whole folder (`MUSIC_DIR`) with PyMusicLooper. Each file is copied to `dev/loops/library/` with a `.loops.json` sidecar holding the 3 best candidates, and a summary goes to `dev/loops/library/detection.tsv`. Your files are not modified. Count about 20 s per track:
+
+```sh
+docker compose --profile tools build pymusiclooper
+docker compose run --rm -T --entrypoint python pymusiclooper /opt/tools/detect_library.py /music /work/library --jobs 3
+```
+
+To try the web player, play a track of that library and use the clock button next to *Repeat*.
+
 ## Tests
 
 ```sh
