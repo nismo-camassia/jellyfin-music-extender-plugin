@@ -2,7 +2,7 @@
 
 *[English](architecture.md) · Français*
 
-Ce document décrit l'état de la v1 : le format des données (#3), le stockage et l'API (#4), et l'indexation (#5). Le lecteur web (#7), la détection automatique (#6) et l'éditeur (#8) viendront ensuite.
+Ce document décrit l'état de la v1 : le format des données (#3), le stockage et l'API (#4), l'indexation (#5) et la première version du lecteur web (#7). La détection automatique (#6) et l'éditeur (#8) viendront ensuite.
 
 ## Vue d'ensemble
 
@@ -10,7 +10,7 @@ Ce document décrit l'état de la v1 : le format des données (#3), le stockage 
                       ┌─────────────────────────── Plugin (Jellyfin.Plugin.MusicExtender) ───────────────────────────┐
                       │                                                                                              │
  jellyfin-web ──HTTP──┼─► Api/LoopsController ──┐                                                                    │
- (plus tard #7)       │                          ├─► LoopIndexer ──► Formats/LoopFileReader ──► fichier audio (lecture)│
+ (Web/client.js, #7)  │                          ├─► LoopIndexer ──► Formats/LoopFileReader ──► fichier audio (lecture)│
  Tableau de bord ─────┼─► Tasks/IndexLoopsTask ──┘        │               ├─ LoopDocument   (tag LOOPS, .loops.json)  │
  (tâches planifiées)  │                                   │               └─ LegacyLoopTags (LOOPSTART/LOOPLENGTH…)    │
                       │                                   ▼                                                          │
@@ -79,11 +79,31 @@ L'accès est vérifié par `ILibraryManager.GetItemById<Audio>(id, userId)`, qui
 
 Les écritures sont réservées aux admins pour l'instant. Qui peut modifier les boucles est une question ouverte de #8.
 
+### `Web/` : le lecteur web (#7)
+| Fichier | Rôle |
+|---|---|
+| `ScriptInjectionStartupFilter.cs` | Place `ScriptInjectionMiddleware` au début du pipeline HTTP de Jellyfin (un `IStartupFilter` ASP.NET Core, enregistré par `PluginServiceRegistrator`). |
+| `ScriptInjectionMiddleware.cs` | Quand `{baseUrl}/web/` ou `{baseUrl}/web/index.html` est servi, ajoute `<script src="../MusicExtender/client.js?v=<hash>">` avant `</head>`. Il demande la page non compressée et retire `ETag`/`Last-Modified`. |
+| `IndexHtmlInjector.cs` | L'insertion elle-même, une fonction pure (idempotente, testée). |
+| `ClientScriptController.cs` | `GET /MusicExtender/client.js` (anonyme, en cache une semaine : l'URL contient une empreinte du script) et `GET /MusicExtender/ClientSettings` (la durée par défaut configurée). |
+| `client.js` | Le script, embarqué dans la DLL. |
+
+**Pourquoi un middleware ?** Les fichiers du client web ne sont pas modifiés sur le disque : le plugin n'a besoin ni d'un accès en écriture à `/jellyfin/jellyfin-web` ni d'un plugin tiers (File Transformation…), et une mise à jour de Jellyfin ne fait pas disparaître le script.
+
+**Fonctionnement de `client.js`.** jellyfin-web n'expose pas son gestionnaire de lecture, le script s'appuie donc sur ce qui est visible de l'extérieur :
+- **Le bouton** : un `MutationObserver` l'ajoute juste après `.toggleRepeatButton` dans `.nowPlayingBar`. Son menu propose *Désactivé*, 5, 10, 15, 20, 30, 60 min (plus la durée par défaut configurée). Le choix est gardé dans `localStorage` et s'applique à toutes les pistes qui ont une boucle, jusqu'à ce qu'on le désactive.
+- **La piste en cours** : les événements média (`timeupdate`, `seeked`, `pause`, `emptied`) ne remontent pas, mais passent par la phase de capture : un seul écouteur sur `document` suit l'élément `<audio class="mediaPlayerAudio">` du lecteur audio HTML. L'id de l'élément ne peut pas toujours être lu dans son URL : Firefox lit souvent une URL `blob:` (hls.js en transcodage, ou un fichier téléchargé à l'avance). Le script enveloppe donc les méthodes de rapport de lecture de la classe `ApiClient` (`reportPlaybackStart`/`Progress`/`Stopped`, qui portent `ItemId`) et n'utilise l'URL `/Audio/{id}/…` que si elle est présente. Entre un changement de source (`loadstart`/`emptied`) et le rapport suivant, la piste est inconnue et le moteur ne fait rien. Les boucles viennent de `GET /MusicExtender/Items/{id}/Loops`, mises en cache par piste. La boucle par défaut est utilisée, sinon la première.
+- **Le moteur** : il compte le temps réellement écouté sur la piste (les déplacements et les sauts ne comptent pas). Quand la lecture atteint la fin de la boucle, il revient au début de la boucle si *écouté + outro + une demi-boucle < cible*, c'est-à-dire qu'il choisit le nombre de tours dont le total est le plus proche de la cible. Ensuite la fin de la piste est jouée et la file continue normalement. Le saut est programmé par un minuteur à partir du dernier `timeupdate` (qui n'arrive que toutes les ~250 ms), puis corrigé en boucle ; en pratique il tombe 1 à 2 ms avant la fin de la boucle, et le dépassement est reporté au début de la boucle.
+- **Langue** : l'interface suit la langue d'affichage de Jellyfin, que jellyfin-web place dans `<html lang>` (anglais par défaut, français).
+- `window.MusicExtender.state()` affiche l'état du moteur dans la console du navigateur.
+
+**Limites connues** (à mesurer dans #9) : le saut est un déplacement de l'élément `<audio>`, le raccord peut donc s'entendre selon le navigateur et le format (dans Firefox, une micro-coupure au premier tour seulement, sans doute le temps de charger le début de la boucle : le précharger est une piste) ; `xfadeMs` n'est pas encore appliqué ; en transcodage progressif (pas HLS) le déplacement peut être imprécis ; la barre de progression affiche toujours la durée d'origine de la piste.
+
 ### `Tasks/IndexLoopsTask.cs` : la tâche planifiée (#5)
 « Index loop points », dans la catégorie « Music Extender » du tableau de bord. Elle tourne au démarrage du serveur et toutes les 12 h, et appelle `LoopIndexer.IndexAllAsync`.
 
 ### `PluginServiceRegistrator.cs`
-Il enregistre les services dans Jellyfin : `ILoopStore` (un seul pour tout le serveur, pointant vers le dossier de données de Jellyfin) et `LoopIndexer`. Le contrôleur et la tâche sont découverts automatiquement par Jellyfin.
+Il enregistre les services dans Jellyfin : `ILoopStore` (un seul pour tout le serveur, pointant vers le dossier de données de Jellyfin) `LoopIndexer` et l'`IStartupFilter` du lecteur web. Les contrôleurs et la tâche sont découverts automatiquement par Jellyfin.
 
 ## Les dépendances
 
@@ -104,9 +124,10 @@ dotnet test
 - `LoopFileReaderTests` : la lecture de chaque format et de chaque variante, l'ordre de priorité, la remise à l'échelle, les boucles invalides, la priorité des informations audio de Jellyfin.
 - `LoopModelTests` : l'analyse des valeurs, la fusion fichier / base, les conversions en secondes et en ticks.
 - `StoreAndIndexerTests` : la persistance, le stockage corrompu, la relecture incrémentale, la détection d'un nouveau fichier compagnon, le rattachement par chemin, la conservation des boucles de la base, la réparation des entrées sans fréquence.
+- `WebInjectionTests` : l'insertion du script dans `index.html`, les requêtes concernées, le middleware (page non compressée, validateurs retirés, autres réponses inchangées).
 
 ## Ce qui reste à faire pour la v1
-- **#7, le lecteur web** : l'injection du script et le moteur de boucle côté client, qui utilisera `GET /MusicExtender/Loops?ids=…`.
+- **#7, le lecteur web** : la première version est faite (bouton, menu, moteur de boucle). Reste à faire : le fondu enchaîné (`xfadeMs`), le bouton du lecteur plein écran, et un moteur plus précis si #9 montre que le déplacement ne suffit pas (Web Audio, par exemple).
 - **#9, le test dans les navigateurs**, avant de figer le moteur de boucle.
 - Les points de #4 pas encore traités : l'**export et l'import JSON** des boucles, et une empreinte plus robuste que le chemin (empreinte audio, ID MusicBrainz).
 - Lancer l'indexation automatiquement après un scan de bibliothèque (#5).

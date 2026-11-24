@@ -2,7 +2,7 @@
 
 *English · [Français](architecture.fra.md)*
 
-This document describes the state of v1: the data format (#3), storage and API (#4), and indexing (#5). The web player (#7), automatic detection (#6) and the editor (#8) will come next.
+This document describes the state of v1: the data format (#3), storage and API (#4), indexing (#5) and the first version of the web player (#7). Automatic detection (#6) and the editor (#8) will come next.
 
 ## Overview
 
@@ -10,7 +10,7 @@ This document describes the state of v1: the data format (#3), storage and API (
                       ┌─────────────────────────── Plugin (Jellyfin.Plugin.MusicExtender) ───────────────────────────┐
                       │                                                                                              │
  jellyfin-web ──HTTP──┼─► Api/LoopsController ──┐                                                                    │
- (later, #7)          │                          ├─► LoopIndexer ──► Formats/LoopFileReader ──► audio file (read only) │
+ (Web/client.js, #7)  │                          ├─► LoopIndexer ──► Formats/LoopFileReader ──► audio file (read only) │
  Dashboard ───────────┼─► Tasks/IndexLoopsTask ──┘        │               ├─ LoopDocument   (LOOPS tag, .loops.json)  │
  (scheduled tasks)    │                                   │               └─ LegacyLoopTags (LOOPSTART/LOOPLENGTH…)    │
                       │                                   ▼                                                          │
@@ -79,11 +79,31 @@ Access is checked by `ILibraryManager.GetItemById<Audio>(id, userId)`, which app
 
 Writes are restricted to admins for now. Who may edit loops is an open question of #8.
 
+### `Web/`: the web player (#7)
+| File | Role |
+|---|---|
+| `ScriptInjectionStartupFilter.cs` | Puts `ScriptInjectionMiddleware` at the start of Jellyfin's HTTP pipeline (an ASP.NET Core `IStartupFilter`, registered by `PluginServiceRegistrator`). |
+| `ScriptInjectionMiddleware.cs` | When `{baseUrl}/web/` or `{baseUrl}/web/index.html` is served, adds `<script src="../MusicExtender/client.js?v=<hash>">` before `</head>`. It asks for the uncompressed page and drops `ETag`/`Last-Modified`. |
+| `IndexHtmlInjector.cs` | The insertion itself, a pure function (idempotent, tested). |
+| `ClientScriptController.cs` | `GET /MusicExtender/client.js` (anonymous, cached for a week: the URL carries a hash of the script) and `GET /MusicExtender/ClientSettings` (the configured default duration). |
+| `client.js` | The script, embedded in the DLL. |
+
+**Why a middleware?** The web client files on disk are not modified, so the plugin needs neither write access to `/jellyfin/jellyfin-web` nor a third-party plugin (File Transformation…), and a Jellyfin update does not lose the script.
+
+**How `client.js` works.** jellyfin-web does not expose its playback manager, so the script works on what is visible from outside:
+- **The button**: a `MutationObserver` adds it right after `.toggleRepeatButton` in `.nowPlayingBar`. Its menu offers *Off*, 5, 10, 15, 20, 30, 60 min (plus the configured default). The choice is kept in `localStorage` and applies to every track that has a loop, until it is turned off.
+- **The current track**: media events (`timeupdate`, `seeked`, `pause`, `emptied`) do not bubble but go through the capture phase, so one listener on `document` follows the `<audio class="mediaPlayerAudio">` element of the HTML audio player. The item id cannot always be read from its URL: Firefox often plays a `blob:` URL (hls.js when transcoding, or a file downloaded beforehand). So the script wraps the playback report methods of the `ApiClient` class (`reportPlaybackStart`/`Progress`/`Stopped`, which carry `ItemId`) and uses the `/Audio/{id}/…` URL only when present. Between a source change (`loadstart`/`emptied`) and the next report, the track is unknown and the engine does nothing. The loops come from `GET /MusicExtender/Items/{id}/Loops`, cached per track. The default loop is used, otherwise the first one.
+- **The engine**: it counts the time actually listened to on the track (seeks and jumps are not counted). When playback reaches the loop end, it jumps back to the loop start if *listened + outro + half a loop < target*, i.e. it picks the number of laps whose total is closest to the target. Afterwards the end of the track plays and the queue goes on as usual. The jump is scheduled with a timer from the last `timeupdate` (which only fires every ~250 ms), then corrected in a loop; in practice it lands 1–2 ms before the loop end, and the overshoot is carried over to the loop start.
+- **Language**: the interface follows the display language of Jellyfin, which jellyfin-web puts in `<html lang>` (English by default, French).
+- `window.MusicExtender.state()` shows the engine state in the browser console.
+
+**Known limits** (to be measured in #9): the jump is a seek of the `<audio>` element, so the seam may be audible depending on the browser and the format (in Firefox, a short cut on the first lap only, probably while the loop start is fetched: preloading it is a lead); `xfadeMs` is not applied yet; transcoded playback (progressive, not HLS) may not seek precisely; the progress bar still shows the original track length.
+
 ### `Tasks/IndexLoopsTask.cs`: the scheduled task (#5)
 "Index loop points", in the "Music Extender" category of the dashboard. It runs at server startup and every 12 hours, and calls `LoopIndexer.IndexAllAsync`.
 
 ### `PluginServiceRegistrator.cs`
-It registers the services in Jellyfin: `ILoopStore` (a single one for the whole server, pointing to Jellyfin's data folder) and `LoopIndexer`. Jellyfin discovers the controller and the task automatically.
+It registers the services in Jellyfin: `ILoopStore` (a single one for the whole server, pointing to Jellyfin's data folder), `LoopIndexer` and the `IStartupFilter` of the web player. Jellyfin discovers the controllers and the task automatically.
 
 ## Dependencies
 
@@ -104,9 +124,10 @@ dotnet test
 - `LoopFileReaderTests`: reading every format and variant, the priority order, rescaling, invalid loops, Jellyfin's audio information taking precedence.
 - `LoopModelTests`: value parsing, file/database merging, conversions to seconds and ticks.
 - `StoreAndIndexerTests`: persistence, corrupt store, incremental reading, detection of a new sidecar file, re-attachment by path, database loops kept, repair of entries without a sample rate.
+- `WebInjectionTests`: insertion of the script into `index.html`, which requests are affected, the middleware (uncompressed page, validators dropped, other responses unchanged).
 
 ## What remains for v1
-- **#7, the web player**: script injection and the client-side loop engine, which will use `GET /MusicExtender/Loops?ids=…`.
+- **#7, the web player**: the first version is done (button, menu, loop engine). Still to do: crossfade (`xfadeMs`), the full-screen player's button, and a more precise engine if #9 shows that seeking is not good enough (e.g. Web Audio).
 - **#9, the browser test**, before freezing the loop engine.
 - The points of #4 not handled yet: **JSON export and import** of loops, and an identity more robust than the path (audio fingerprint, MusicBrainz ID).
 - Running the indexing automatically after a library scan (#5).

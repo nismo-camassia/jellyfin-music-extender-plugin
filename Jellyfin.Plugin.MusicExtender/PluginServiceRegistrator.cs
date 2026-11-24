@@ -1,8 +1,10 @@
 using System.IO;
 using Jellyfin.Plugin.MusicExtender.Storage;
+using Jellyfin.Plugin.MusicExtender.Web;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -20,5 +22,8 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
             Path.Combine(sp.GetRequiredService<IApplicationPaths>().DataPath, "musicextender", "loops.json"),
             sp.GetRequiredService<ILogger<JsonLoopStore>>()));
         serviceCollection.AddSingleton<LoopIndexer>();
+
+        // Adds the web player script to jellyfin-web's index.html (issue #7).
+        serviceCollection.AddTransient<IStartupFilter, ScriptInjectionStartupFilter>();
     }
 }
