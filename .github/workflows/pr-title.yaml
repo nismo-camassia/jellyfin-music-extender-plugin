@@ -1,0 +1,32 @@
+# Check that pull request titles follow Conventional Commits (https://www.conventionalcommits.org/):
+#   <type>[(scope)][!]: <description>
+# e.g. "feat: add loop API", "fix(indexer): read sample rate from Jellyfin", "feat!: change loop format".
+#
+# Plain shell, no third-party action, so it runs the same on Gitea Actions and GitHub Actions.
+
+name: PR title
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+jobs:
+  conventional-title:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check title
+        shell: bash
+        env:
+          # Passed through an environment variable, never interpolated in the script (injection safe).
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          types='feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert'
+          pattern="^(${types})(\([a-z0-9._/-]+\))?!?: [^ ].*$"
+          if [[ "$TITLE" =~ $pattern ]]; then
+            echo "OK: \"$TITLE\""
+          else
+            echo "::error::PR title \"$TITLE\" does not follow Conventional Commits."
+            echo "Expected: <type>[(scope)][!]: <description>, with type in: ${types//|/, }"
+            echo "Examples: \"feat: add loop API\", \"fix(indexer): read sample rate from Jellyfin\""
+            exit 1
+          fi

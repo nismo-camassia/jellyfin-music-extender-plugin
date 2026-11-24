@@ -1,4 +1,5 @@
-# Build, test and package the plugin on every push and pull request.
+# Build, test and package the plugin on every push.
+# Not triggered by pull_request: a PR branch is already built by its pushes (no duplicate runs).
 #
 # Runs on Gitea Actions (which reads .github/workflows when .gitea/workflows is absent)
 # and on GitHub Actions, so it keeps working once the repository is mirrored to GitHub.
@@ -12,7 +13,6 @@ name: Build
 
 on:
   push:
-  pull_request:
   workflow_dispatch:
 
 jobs:
