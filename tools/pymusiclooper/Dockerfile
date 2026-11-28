@@ -10,7 +10,8 @@ RUN apt-get update \
 RUN pip install --no-cache-dir pymusiclooper==3.7.0
 
 # Helper scripts (see each file's docstring)
-COPY refine.py format_offsets.py /opt/tools/
+COPY pymusiclooper/refine.py pymusiclooper/format_offsets.py /opt/tools/
+COPY fixtures/make_fixtures.py /opt/tools/
 
 WORKDIR /work
 ENTRYPOINT ["pymusiclooper"]

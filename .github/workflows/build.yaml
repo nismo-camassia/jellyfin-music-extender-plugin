@@ -1,0 +1,62 @@
+# Build, test and package the plugin on every push.
+# Not triggered by pull_request: a PR branch is already built by its pushes (no duplicate runs).
+#
+# Runs on Gitea Actions (which reads .github/workflows when .gitea/workflows is absent)
+# and on GitHub Actions, so it keeps working once the repository is mirrored to GitHub.
+#
+# Output: an artifact "music-extender-<version>" containing the plugin DLL.
+# Manual install on any Jellyfin 12.4 server: unzip it into
+#   <Jellyfin data>/plugins/MusicExtender/
+# then restart Jellyfin.
+
+name: Build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Compute version
+        id: version
+        shell: bash
+        run: |
+          # Base version from Directory.Build.props (e.g. 0.1.0.0) + run number as 4th part: 0.1.0.<run>
+          base=$(grep -oPm1 '(?<=<Version>)[0-9]+\.[0-9]+\.[0-9]+' Directory.Build.props)
+          echo "version=${base}.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+      - name: Test
+        run: dotnet test --configuration Release
+
+      - name: Publish
+        run: >
+          dotnet publish Jellyfin.Plugin.MusicExtender
+          --configuration Release
+          --output out
+          -p:Version=${{ steps.version.outputs.version }}
+          -p:AssemblyVersion=${{ steps.version.outputs.version }}
+          -p:FileVersion=${{ steps.version.outputs.version }}
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p package
+          cp out/Jellyfin.Plugin.MusicExtender.dll package/
+          ls -la package
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: music-extender-${{ steps.version.outputs.version }}
+          path: package/
+          if-no-files-found: error

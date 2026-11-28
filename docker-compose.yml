@@ -12,13 +12,17 @@ services:
       - ./dev/cache:/cache
       - ./artifacts/plugin:/config/plugins/MusicExtender
       - ${MUSIC_DIR:-./dev/music}:/music:ro
+      # Tagged copies produced by the loop tests (tools/pymusiclooper), for a "Loops test" library
+      - ./dev/loops:/loops-test:ro
     restart: "no"
 
   # Loop point detection tool, run on demand:
   #   docker compose run --rm pymusiclooper export-points --path "/music/..."
   # Output files go to dev/loops (mounted on /work).
   pymusiclooper:
-    build: tools/pymusiclooper
+    build:
+      context: tools
+      dockerfile: pymusiclooper/Dockerfile
     profiles: ["tools"]
     volumes:
       - ${MUSIC_DIR:-./dev/music}:/music:ro
