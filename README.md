@@ -66,16 +66,25 @@ The audio test files are in `tests/Jellyfin.Plugin.MusicExtender.Tests/Fixtures`
 
 ## Continuous integration
 
-On every push, the [`.github/workflows/build.yaml`](.github/workflows/build.yaml) workflow builds the plugin, runs the tests and publishes a `music-extender-<version>` artifact containing the DLL. It runs on both Gitea Actions and GitHub Actions.
+On every push to a branch, the [`.github/workflows/build.yaml`](.github/workflows/build.yaml) workflow builds the plugin, runs the tests and publishes a `music-extender-<version>` artifact containing the DLL. Its version is `0.1.0.<run number>`.
 
 Pull request titles must follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat: …`, `fix(api): …`), which [`.github/workflows/pr-title.yaml`](.github/workflows/pr-title.yaml) checks.
 
-**Installing a build on another Jellyfin 12.4 server:**
-1. Download the artifact from the *Actions* tab of the repository, on the page of the run.
-2. Unzip it into `<Jellyfin data>/plugins/MusicExtender/`, e.g. `/config/plugins/MusicExtender/` with Docker.
-3. Restart Jellyfin.
+## Releases
 
-The version is `0.1.0.<run number>`, shown in *Dashboard → Plugins*.
+Pushing a `vX.Y.Z` tag runs [`.github/workflows/release.yaml`](.github/workflows/release.yaml): it tests and builds the plugin with that version, then publishes a GitHub release with `music-extender-X.Y.Z.zip` attached and notes generated from the merged pull requests.
+
+```sh
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+Versions below `1.0.0` are prototypes, published as pre-releases.
+
+**Installing the plugin on a Jellyfin 12.4 server:**
+1. Download `music-extender-X.Y.Z.zip` from the [releases](https://github.com/nismo-camassia/jellyfin-music-extender-plugin/releases).
+2. Unzip it into `<Jellyfin data>/plugins/MusicExtender/`, e.g. `/config/plugins/MusicExtender/` with Docker.
+3. Restart Jellyfin. The version is shown in *Dashboard → Plugins*.
 
 ## Documentation
 
