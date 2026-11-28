@@ -1,7 +1,5 @@
 # Loop data format — v1
 
-*English · [Français](loop-format.fra.md)*
-
 This document describes how Music Extender represents the loop points of a track, in files and in the API. It answers issue #3.
 
 ## Loop model
