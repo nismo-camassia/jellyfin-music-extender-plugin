@@ -1,7 +1,5 @@
 # Code architecture
 
-*English · [Français](architecture.fra.md)*
-
 This document describes the state of v1: the data format (#3), storage and API (#4), indexing (#5) and the first version of the web player (#7). Automatic detection (#6) and the editor (#8) will come next.
 
 ## Overview
