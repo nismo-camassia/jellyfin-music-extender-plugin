@@ -1,26 +1,43 @@
 # Jellyfin Music Extender
 
-*English · [Français](README.fra.md)*
+A Jellyfin plugin to extend a track (A-B repeat) until a chosen duration is reached: 5, 10, 15 minutes… Loops are read from the metadata in the file, or from a companion file in jellyfin metadata folder.
 
-A Jellyfin plugin that stores loop points for audio tracks, so that the web player can repeat them (A-B repeat) until a chosen duration is reached: 5, 10, 15 minutes…
+![The listening time menu in the Jellyfin web player](docs/images/extend-menu.webp)
 
-Background and design: see [issue #1](https://github.com/nismo-camassia/jellyfin-music-extender-plugin/issues/1).
+**Status: prototype.** Versions `0.x` are early builds for testing: expect rough edges, and please report what you find in the [issues](https://github.com/nismo-camassia/jellyfin-music-extender-plugin/issues).
+
+## Installation
+
+The plugin targets **Jellyfin 12.4** and is installed by hand for now:
+
+1. Download `music-extender-X.Y.Z.zip` from the [releases](https://github.com/nismo-camassia/jellyfin-music-extender-plugin/releases).
+2. Unzip it into `<Jellyfin data>/plugins/MusicExtender/`, e.g. `/config/plugins/MusicExtender/` with Docker.
+3. Restart Jellyfin. The version is shown in *Dashboard → Plugins*.
+
+## Usage
+
+Play a track that has loop points, then use the clock button next to *Repeat* in the player and pick a listening time. The track loops until that time is reached, then plays to its end and the queue goes on.
+
+Loop points are read from the file's tags (`LOOPSTART`/`LOOPLENGTH`, or a `LOOPS` JSON tag) or from a `.loops.json` sidecar file: see the [loop data format](docs/loop-format.md). The *Music Extender → Index loop points* scheduled task reads them; it runs at server startup and every 12 hours.
+
+# Development
 
 ## Requirements
 
 - [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
 - Docker Desktop, for the local test server
+- Optionally Python 3 for the `pymusiclooper` app
 
 The plugin targets **Jellyfin 12.4**.
 
-## Development
+## Local test server
 
 ```sh
 # 1. Build the plugin into artifacts/plugin
 dotnet publish Jellyfin.Plugin.MusicExtender -c Debug -o artifacts/plugin
 
 # 2. Start the test server (http://localhost:8096)
-#    MUSIC_DIR is the music folder, mounted read-only on /music
+#    MUSIC_DIR is the music folder (can be mounted read-only)
 MUSIC_DIR=/path/to/music docker compose up -d
 
 # 3. After each new build
@@ -33,7 +50,7 @@ Instead of passing `MUSIC_DIR` every time, you can set it once in a `.env` file 
 MUSIC_DIR=C:/Users/me/Music
 ```
 
-The test server data lives in `dev/`, which is not versioned. To start over:
+The test server data lives in `dev/`, which is not versioned. Companions files are stored here. To start over:
 
 ```sh
 docker compose down
@@ -81,15 +98,14 @@ git push origin v0.2.0
 
 Versions below `1.0.0` are prototypes, published as pre-releases.
 
-**Installing the plugin on a Jellyfin 12.4 server:**
-1. Download `music-extender-X.Y.Z.zip` from the [releases](https://github.com/nismo-camassia/jellyfin-music-extender-plugin/releases).
-2. Unzip it into `<Jellyfin data>/plugins/MusicExtender/`, e.g. `/config/plugins/MusicExtender/` with Docker.
-3. Restart Jellyfin. The version is shown in *Dashboard → Plugins*.
-
 ## Documentation
 
 - [Loop data format](docs/loop-format.md): tags, sidecar file and reading order.
 - [Code architecture](docs/architecture.md): how the plugin is organized, the API and the tests.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

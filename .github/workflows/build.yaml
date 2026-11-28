@@ -1,8 +1,6 @@
-# Build, test and package the plugin on every push.
+# Build, test and package the plugin on every push to a branch.
 # Not triggered by pull_request: a PR branch is already built by its pushes (no duplicate runs).
-#
-# Runs on Gitea Actions (which reads .github/workflows when .gitea/workflows is absent)
-# and on GitHub Actions, so it keeps working once the repository is mirrored to GitHub.
+# Tags are built and released by release.yaml.
 #
 # Output: an artifact "music-extender-<version>" containing the plugin DLL.
 # Manual install on any Jellyfin 12.4 server: unzip it into

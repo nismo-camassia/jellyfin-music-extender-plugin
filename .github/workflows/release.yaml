@@ -7,7 +7,7 @@
 # Versions below 1.0.0 are prototypes: their releases are marked as pre-releases.
 # Release notes are generated from the pull requests merged since the previous tag.
 #
-# GitHub only: it uses the gh CLI, and the Gitea copy of the repository is a mirror.
+# Uses the gh CLI preinstalled on GitHub runners.
 
 name: Release
 

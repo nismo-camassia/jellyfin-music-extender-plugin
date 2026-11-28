@@ -2,7 +2,7 @@
 #   <type>[(scope)][!]: <description>
 # e.g. "feat: add loop API", "fix(indexer): read sample rate from Jellyfin", "feat!: change loop format".
 #
-# Plain shell, no third-party action, so it runs the same on Gitea Actions and GitHub Actions.
+# Plain shell, no third-party action.
 
 name: PR title
 
