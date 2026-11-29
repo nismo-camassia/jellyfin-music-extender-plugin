@@ -20,7 +20,7 @@ Play a track that has loop points, then use the clock button next to *Repeat* in
 
 Loop points are read from the file's tags (`LOOPSTART`/`LOOPLENGTH`, or a `LOOPS` JSON tag) or from a `.loops.json` sidecar file: see the [loop data format](docs/loop-format.md). The *Music Extender → Index loop points* scheduled task reads them; it runs at server startup and every 12 hours.
 
-The plugin can't create loops for now, however the project holds the `pymusiclooper` program (generously [provided by arkrow](https://github.com/arkrow/PyMusicLooper)) to detect loops. The `/tools/pymusiclooper/detect_library.py` can help your generate a first index of loops of any files you want, that can be added to your jellyfin media folder.
+The plugin can't create loops for now, however the project holds the `pymusiclooper` program (generously [provided by arkrow](https://github.com/arkrow/PyMusicLooper)) to detect loops. The `tools/pymusiclooper/detect_library.py` can help you generate a first index of loops of any files you want, that can be added to your jellyfin media folder.
 
 # Development
 
