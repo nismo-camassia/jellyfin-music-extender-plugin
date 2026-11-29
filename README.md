@@ -8,7 +8,7 @@ A Jellyfin plugin to extend a track (A-B repeat) until a chosen duration is reac
 
 ## Installation
 
-The plugin targets **Jellyfin 12.4** and is installed by hand for now:
+The plugin targets **Jellyfin 12.4** and must be installed manually for now:
 
 1. Download `music-extender-X.Y.Z.zip` from the [releases](https://github.com/nismo-camassia/jellyfin-music-extender-plugin/releases).
 2. Unzip it into `<Jellyfin data>/plugins/MusicExtender/`, e.g. `/config/plugins/MusicExtender/` with Docker.
@@ -19,6 +19,8 @@ The plugin targets **Jellyfin 12.4** and is installed by hand for now:
 Play a track that has loop points, then use the clock button next to *Repeat* in the player and pick a listening time. The track loops until that time is reached, then plays to its end and the queue goes on.
 
 Loop points are read from the file's tags (`LOOPSTART`/`LOOPLENGTH`, or a `LOOPS` JSON tag) or from a `.loops.json` sidecar file: see the [loop data format](docs/loop-format.md). The *Music Extender → Index loop points* scheduled task reads them; it runs at server startup and every 12 hours.
+
+The plugin can't create loops for now, however the project holds the `pymusiclooper` program (generously [provided by arkrow](https://github.com/arkrow/PyMusicLooper)) to detect loops. The `/tools/pymusiclooper/detect_library.py` can help your generate a first index of loops of any files you want, that can be added to your jellyfin media folder.
 
 # Development
 
