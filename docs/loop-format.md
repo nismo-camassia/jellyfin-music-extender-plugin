@@ -37,7 +37,7 @@ The same document is used for the `LOOPS` tag and for the sidecar file:
 
 ## Where loops are read from
 
-The loops of a file are read in the following order. **The first source found wins**, and the next ones are ignored:
+The loops of a file are read in the following order. **The first source that has at least one loop wins**, whatever the status of its loops, and the next ones are ignored:
 
 1. **The sidecar file** `<file name without extension>.loops.json`, next to the audio file.
 2. **The `LOOPS` tag**, containing the JSON document. If it cannot be parsed, it is ignored with a warning.
@@ -47,6 +47,8 @@ The loops of a file are read in the following order. **The first source found wi
    - end: `LOOPEND` or `LOOP_END`, as an absolute position;
    - an integer is a number of samples; a decimal number with a dot (`1.5`) is a duration in seconds;
    - if neither length nor end is present, the loop runs until the end of the track.
+
+A JSON document whose `loops` list is empty is skipped, so it does not hide the loops of the next sources. The beats are read from the sidecar file only, even when the loops come from the tags.
 
 ### Tag location per format
 | Format | Location |
@@ -58,6 +60,14 @@ The loops of a file are read in the following order. **The first source found wi
 ## Validation
 
 A loop is **rejected**, with a warning, if `start < 0`, if `end <= start`, or if `end` goes more than 0.1 s past the end of the file. The last case often reveals tags left on a converted file, see #3.
+
+The rest of a document is used even if a part of it is not valid. Each case below gives a warning:
+- an `id` that does not match `^[A-Za-z0-9_-]{1,64}$`, or already used in the document, is replaced by a generated one (`loop-1`, `loop-2`…);
+- an unknown `status` is read as `suggested`: the loop is visible, but not played;
+- beats before the start, more than 0.1 s past the end, or not in increasing order are ignored, with the downbeats that refer to them;
+- `beats` that cannot be read at all are ignored.
+
+Only an accepted loop can be the default one: `default` is ignored on the others.
 
 ## Loop origin (inside the plugin)
 
