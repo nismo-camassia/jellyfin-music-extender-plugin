@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Claims;
 using Jellyfin.Plugin.MusicExtender.Api;
+using Jellyfin.Plugin.MusicExtender.Configuration;
 using Jellyfin.Plugin.MusicExtender.Formats;
 using Jellyfin.Plugin.MusicExtender.Loops;
 using Jellyfin.Plugin.MusicExtender.Storage;
@@ -21,6 +22,8 @@ namespace Jellyfin.Plugin.MusicExtender.Tests;
 public sealed class LoopsControllerTests : IDisposable
 {
     private static readonly Guid _editor = Guid.NewGuid();
+    private static readonly Guid _listener = Guid.NewGuid();
+    private static readonly PluginConfiguration _configuration = new() { LoopEditorUserIds = [Guid.NewGuid(), _editor] };
 
     private readonly TestFolder _folder = new();
     private readonly Audio _item;
@@ -38,6 +41,40 @@ public sealed class LoopsControllerTests : IDisposable
     }
 
     public void Dispose() => _folder.Dispose();
+
+    [Fact]
+    public void WhoMayEdit()
+    {
+        Assert.True(LoopPermissions.CanEdit(User(_listener, "Administrator"), _configuration));
+        Assert.True(LoopPermissions.CanEdit(User(_listener, "Administrator"), null));
+        Assert.True(LoopPermissions.CanEdit(User(Guid.Empty, "Administrator"), _configuration)); // API key
+        Assert.True(LoopPermissions.CanEdit(User(_editor), _configuration));
+        Assert.False(LoopPermissions.CanEdit(User(_listener), _configuration));
+        Assert.False(LoopPermissions.CanEdit(User(_editor), null));
+        Assert.False(LoopPermissions.CanEdit(User(_editor), new PluginConfiguration()));
+        Assert.False(LoopPermissions.CanEdit(new ClaimsPrincipal(), _configuration));
+
+        // An empty id in the configuration must not open the door to requests without a user.
+        Assert.False(LoopPermissions.CanEdit(User(Guid.Empty), new PluginConfiguration { LoopEditorUserIds = [Guid.Empty] }));
+    }
+
+    [Theory]
+    [InlineData("User", true)]
+    [InlineData("Administrator", false)]
+    public void WritingIsForbiddenByTheFilter(string role, bool forbidden)
+    {
+        // The plugin is not loaded here: there is no configuration, hence no delegated user.
+        var context = new AuthorizationFilterContext(
+            new ActionContext(new DefaultHttpContext { User = User(_editor, role) }, new RouteData(), new ActionDescriptor()), []);
+
+        new LoopEditorsOnlyAttribute().OnAuthorization(context);
+
+        Assert.Equal(forbidden, context.Result is ForbidResult);
+        foreach (var method in (string[])[nameof(LoopsController.PutLoop), nameof(LoopsController.DeleteLoop)])
+        {
+            Assert.Single(typeof(LoopsController).GetMethod(method)!.GetCustomAttributes(typeof(LoopEditorsOnlyAttribute), false));
+        }
+    }
 
     [Fact]
     public void Put_StoresAnAcceptedManualLoopByDefault()

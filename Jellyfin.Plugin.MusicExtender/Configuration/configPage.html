@@ -5,7 +5,7 @@
     <title>Music Extender</title>
 </head>
 <body>
-    <div id="MusicExtenderConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button">
+    <div id="MusicExtenderConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
         <div data-role="content">
             <div class="content-primary">
                 <form id="MusicExtenderConfigForm">
@@ -13,6 +13,11 @@
                         <label class="inputLabel inputLabelUnfocused" for="DefaultTargetMinutes">Default target duration (minutes)</label>
                         <input id="DefaultTargetMinutes" name="DefaultTargetMinutes" type="number" is="emby-input" min="1" />
                         <div class="fieldDescription">How long a looped track should last when no other duration is chosen.</div>
+                    </div>
+                    <div class="verticalSection">
+                        <h3 class="checkboxListLabel" id="LoopEditorsLabel">Users allowed to edit loops</h3>
+                        <div id="LoopEditors" class="checkboxList paperList checkboxList-paperList" role="group" aria-labelledby="LoopEditorsLabel"></div>
+                        <div class="fieldDescription">They can correct, validate and reject the loops of the tracks they have access to. Their changes apply to everybody. Administrators are always allowed.</div>
                     </div>
                     <div>
                         <button is="emby-button" type="submit" class="raised button-submit block emby-button">
@@ -27,11 +32,34 @@
                 pluginUniqueId: '64ae1a84-c972-4eac-9895-bd996c9445b8'
             };
 
+            // Lists the users with a checkbox each. The list stays empty, and the saved choice unchanged, if they cannot be loaded.
+            function showLoopEditors(users, allowedIds) {
+                var list = document.querySelector('#LoopEditors');
+                list.innerHTML = '';
+                users.forEach(function (user) {
+                    var isAdministrator = user.Policy.IsAdministrator;
+                    var label = document.createElement('label');
+                    label.className = 'emby-checkbox-label';
+                    label.innerHTML = '<input type="checkbox" is="emby-checkbox" /><span></span>';
+                    label.querySelector('span').textContent = user.Name + (isAdministrator ? ' (administrator)' : '');
+                    var checkbox = label.querySelector('input');
+                    checkbox.checked = isAdministrator || allowedIds.indexOf(user.Id) !== -1;
+                    checkbox.disabled = isAdministrator;
+                    checkbox.setAttribute('data-userid', user.Id);
+                    list.appendChild(label);
+                });
+            }
+
             document.querySelector('#MusicExtenderConfigPage')
                 .addEventListener('pageshow', function () {
                     Dashboard.showLoadingMsg();
-                    ApiClient.getPluginConfiguration(MusicExtenderConfig.pluginUniqueId).then(function (config) {
-                        document.querySelector('#DefaultTargetMinutes').value = config.DefaultTargetMinutes;
+                    document.querySelector('#LoopEditors').innerHTML = '';
+                    Promise.all([
+                        ApiClient.getPluginConfiguration(MusicExtenderConfig.pluginUniqueId),
+                        ApiClient.getUsers().catch(function () { return []; })
+                    ]).then(function (results) {
+                        document.querySelector('#DefaultTargetMinutes').value = results[0].DefaultTargetMinutes;
+                        showLoopEditors(results[1], results[0].LoopEditorUserIds || []);
                         Dashboard.hideLoadingMsg();
                     });
                 });
@@ -41,6 +69,12 @@
                     Dashboard.showLoadingMsg();
                     ApiClient.getPluginConfiguration(MusicExtenderConfig.pluginUniqueId).then(function (config) {
                         config.DefaultTargetMinutes = parseInt(document.querySelector('#DefaultTargetMinutes').value, 10);
+                        if (document.querySelector('#LoopEditors input')) {
+                            config.LoopEditorUserIds = Array.prototype.map.call(
+                                document.querySelectorAll('#LoopEditors input:checked:not(:disabled)'),
+                                function (checkbox) { return checkbox.getAttribute('data-userid'); });
+                        }
+
                         ApiClient.updatePluginConfiguration(MusicExtenderConfig.pluginUniqueId, config).then(function (result) {
                             Dashboard.processPluginConfigurationUpdateResult(result);
                         });

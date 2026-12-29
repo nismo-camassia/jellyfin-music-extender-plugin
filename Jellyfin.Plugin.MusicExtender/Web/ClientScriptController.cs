@@ -1,5 +1,6 @@
 using System;
 using System.Net.Mime;
+using Jellyfin.Plugin.MusicExtender.Api;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -63,9 +64,11 @@ public class ClientScriptController : ControllerBase
     [ProducesResponseType(StatusCodes.Status200OK)]
     public ActionResult<ClientSettingsDto> GetSettings()
     {
+        var configuration = Plugin.Instance?.Configuration;
         return new ClientSettingsDto
         {
-            DefaultTargetMinutes = Plugin.Instance?.Configuration.DefaultTargetMinutes ?? 10,
+            DefaultTargetMinutes = configuration?.DefaultTargetMinutes ?? 10,
+            CanEditLoops = LoopPermissions.CanEdit(User, configuration),
         };
     }
 }

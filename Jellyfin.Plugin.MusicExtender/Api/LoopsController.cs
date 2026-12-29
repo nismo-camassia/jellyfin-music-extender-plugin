@@ -4,7 +4,6 @@ using System.ComponentModel.DataAnnotations;
 using System.Linq;
 using System.Net.Mime;
 using Jellyfin.Plugin.MusicExtender.Loops;
-using MediaBrowser.Common.Api;
 using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
@@ -147,7 +146,7 @@ public class LoopsController : ControllerBase
     /// <response code="403">The user may not edit loops.</response>
     /// <response code="404">Track not found.</response>
     [HttpPut("Items/{itemId}/Loops/{loopId}")]
-    [Authorize(Policy = Policies.RequiresElevation)]
+    [LoopEditorsOnly]
     [Consumes(MediaTypeNames.Application.Json)]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -224,7 +223,7 @@ public class LoopsController : ControllerBase
     /// <response code="404">Track or loop not found.</response>
     /// <response code="409">The loop comes from the media file.</response>
     [HttpDelete("Items/{itemId}/Loops/{loopId}")]
-    [Authorize(Policy = Policies.RequiresElevation)]
+    [LoopEditorsOnly]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
