@@ -41,8 +41,8 @@ It implements the [loop-format.md](loop-format.md) specification.
 
 | File | Role |
 |---|---|
-| `LoopFileReader.cs` | Entry point. Reads the file with **ATL** (provided by Jellyfin), then looks for loops in order: sidecar file, then `LOOPS` tag, then legacy tags. A source without any loop is skipped, so a sidecar file holding only beats does not hide the tags. Validates the loops (no end past the duration of the file) and the beats. `Revision` must be increased when it learns to read something new: every file is then read again, once. |
-| `LoopDocument.cs` | Reads the JSON document (`LOOPS` tag and `.loops.json`). Handles the version and **rescales positions** (loops and beats) if the document was written for another sample rate. Unusable beats do not make the loops unusable. |
+| `LoopFileReader.cs` | Entry point. Reads the file with **ATL** (provided by Jellyfin), then looks for loops in order: sidecar file, then `LOOPS` tag, then legacy tags. A source without any loop is skipped, so a sidecar file holding only beats does not hide the tags. Validates the loops (no end past the duration of the file) and the beats. A sidecar file that cannot be read does not prevent the tags from being used. `Revision` must be increased when it learns to read something new: every file is then read again, once. |
+| `LoopDocument.cs` | Reads the JSON document (`LOOPS` tag and `.loops.json`). Handles the version and **rescales positions** (loops and beats) if the document was written for another sample rate. Each loop and the beats are read separately, so a mistake in one does not make the rest unusable. |
 | `LoopDocumentContent.cs` | The result: loops and beats. |
 | `LegacyLoopTags.cs` | Reads `LOOPSTART`/`LOOP_START`, `LOOPLENGTH`/`LOOP_LENGTH`, `LOOPEND`/`LOOP_END`. An integer is a number of samples, a decimal is a duration in seconds. |
 | `AudioInfo.cs` | Sample rate and duration known by Jellyfin (see below). |
@@ -71,7 +71,7 @@ ATL exposes custom tags under the same name whatever the format (Vorbis comments
 - **Speed**: a full indexing loads the stamps of all tracks at once, then writes the changed ones 500 per transaction. For 50,000 tracks with 5 loops each, writing everything takes about 2 s on a laptop, and an edit made meanwhile waits less than 50 ms.
 - **Beats are not stored**, only whether there are some: they are read from the sidecar file when the editor asks for them.
 - **Schema version**: `PRAGMA user_version`. A database written by a *later* version of the plugin is refused and left untouched, with an error in the log, until the plugin is updated.
-- **Damaged database**: checked at each start. It is renamed to `musicextender.db.corrupt-<date>`, with an error in the log, and a new one is started. The file loops are read again; those created in Jellyfin may be recovered from the renamed file with `sqlite3 <file> .recover`.
+- **Damaged database**: checked at each start. It is renamed to `musicextender.db.corrupt-<date>`, with an error in the log, and a new one is started. The file loops are read again. Those created in Jellyfin are copied from the renamed file, up to the first one that cannot be read: the log tells how many, and whether some may be missing. These may still be recovered by hand with `sqlite3 <file> .recover`.
 - **Backup**: copy the file while Jellyfin is stopped. When it runs, the latest changes may still be in `musicextender.db-wal`, next to it.
 - **Former versions** kept everything in `loops.json`. At the first start, the loops created in Jellyfin are imported from it, without replacing any already in the database, and the file is renamed to `loops.json.imported-<date>`. To go back to one of these versions, give the file its name back; it will not have the later changes.
 
@@ -79,9 +79,9 @@ ATL exposes custom tags under the same name whatever the format (Vorbis comments
 Both the API and the scheduled task go through it.
 - `GetOrIndex(itemId, path, audioInfo)`: returns the loops of a track. It reads the file again **only if** its stamp has changed (dates of the audio file and its sidecar file, revision of the reader), so the API works even before the task's first run. Jellyfin's audio information is only fetched when a file is actually read.
 - `GetBeats(track)`: reads the beats from the sidecar file.
-- `IndexAllAsync(...)`: goes through every track of the libraries. It is incremental, and keeps what was read if it is cancelled.
+- `IndexAllAsync(...)`: goes through every track of the libraries. It is incremental, and keeps what was read if it is cancelled. A track that cannot be stored is logged and does not stop the others.
 - **Loops are re-attached by file path**: if a track's Jellyfin id changes (rebuilt library), its entry is found by path and attached to the new id (see #4).
-- **It repairs entries stored without a sample rate** as soon as Jellyfin can provide it, and tries unreadable files again each time.
+- **It repairs entries stored without a sample rate** as soon as Jellyfin can provide it, and tries unreadable files again each time. Meanwhile, an unreadable file keeps its known sample rate and duration, so its loops created in Jellyfin stay visible.
 - `UpsertDatabaseLoop` / `RemoveDatabaseLoop`: changes made in Jellyfin. There can be only one default loop.
 
 ### `Api/`: REST API (#4)

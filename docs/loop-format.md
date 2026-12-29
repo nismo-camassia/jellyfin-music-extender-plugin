@@ -6,11 +6,11 @@ This document describes how Music Extender represents the loop points of a track
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | string | no | Stable identifier within the track. If missing, the reader generates one (`loop-1`, `loop-2`…). |
+| `id` | string | no | Stable identifier within the track. If missing, the reader generates one (`loop-1`, `loop-2`…), different from those written in the document. |
 | `name` | string | no | Display name. |
 | `start` | integer | **yes** | Start of the loop, **in samples**. |
 | `end` | integer | **yes** | End of the loop, in samples, exclusive. `start < end`. |
-| `xfadeMs` | integer | no | Crossfade duration at the seam, in milliseconds. Defaults to `0`. |
+| `xfadeMs` | integer | no | Crossfade duration at the seam, in milliseconds, from `0` to `10000`. Defaults to `0`. |
 | `source` | `"auto"` or `"manual"` | no | How the loop was created. Defaults to `"manual"`. Automatic detection never replaces a `manual` loop. |
 | `score` | decimal | no | Confidence score, for `auto` loops only. |
 | `default` | boolean | no | Loop used when the user does not pick one. At most one per track. If none is marked, the first loop is used. |
@@ -39,7 +39,7 @@ The same document is used for the `LOOPS` tag and for the sidecar file:
 
 The loops of a file are read in the following order. **The first source that has at least one loop wins**, whatever the status of its loops, and the next ones are ignored:
 
-1. **The sidecar file** `<file name without extension>.loops.json`, next to the audio file.
+1. **The sidecar file** `<file name without extension>.loops.json`, next to the audio file. If it exists but cannot be read (permissions), a warning is given, the next sources are used, and it is tried again each time.
 2. **The `LOOPS` tag**, containing the JSON document. If it cannot be parsed, it is ignored with a warning.
 3. **The legacy tags**, compatible with foobar2000, RPG Maker and PyMusicLooper. They are case-insensitive:
    - start: `LOOPSTART` or `LOOP_START`;
@@ -61,7 +61,10 @@ A JSON document whose `loops` list is empty is skipped, so it does not hide the 
 
 A loop is **rejected**, with a warning, if `start < 0`, if `end <= start`, or if `end` goes more than 0.1 s past the end of the file. The last case often reveals tags left on a converted file, see #3.
 
-The rest of a document is used even if a part of it is not valid. Each case below gives a warning:
+A document that is not valid JSON, or whose `version` or `sampleRate` is not an integer, is ignored with a warning. Otherwise, the rest of a document is used even if a part of it is not valid. Each case below gives a warning:
+- a loop without `start` or `end`, or with a field of the wrong type (e.g. `"score": "0.9"`), is ignored, not the other loops;
+- an `xfadeMs` out of range is replaced by the closest allowed value;
+- a `score` or a `tempo` that is not a usable number (e.g. `1e999`) is ignored;
 - an `id` that does not match `^[A-Za-z0-9_-]{1,64}$`, or already used in the document, is replaced by a generated one (`loop-1`, `loop-2`…);
 - an unknown `status` is read as `suggested`: the loop is visible, but not played;
 - beats before the start, more than 0.1 s past the end, or not in increasing order are ignored, with the downbeats that refer to them;
