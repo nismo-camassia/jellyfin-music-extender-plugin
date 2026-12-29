@@ -15,8 +15,8 @@ namespace Jellyfin.Plugin.MusicExtender.Storage;
 
 /// <summary>
 /// Loop store in the plugin's own SQLite file, separate from Jellyfin's database whose schema belongs to Jellyfin.
-/// The file is opened on first use. A damaged one is set aside, and one written by a later version is left untouched
-/// and refused, so loops created in Jellyfin are never overwritten.
+/// The file is opened on first use. A damaged one is set aside, after which the loops created in Jellyfin that can still
+/// be read are copied from it. One written by a later version is left untouched and refused.
 /// </summary>
 public sealed class SqliteLoopStore : ILoopStore, IDisposable
 {
@@ -79,6 +79,9 @@ public sealed class SqliteLoopStore : ILoopStore, IDisposable
         PRAGMA user_version = 1;
         """;
 
+    // The columns read by ReadLoop.
+    private const string LoopColumns = "loop_id, name, start_sample, end_sample, sample_rate, xfade_ms, source, score, status, is_default";
+
     private static readonly JsonSerializerOptions _jsonOptions = new()
     {
         Converters = { new JsonStringEnumConverter() },
@@ -92,6 +95,7 @@ public sealed class SqliteLoopStore : ILoopStore, IDisposable
     private readonly Lock _writeLock = new();
     private volatile bool _ready;
     private string? _refusal;
+    private string? _damagedCopy; // set aside, and its loops are not copied yet
 
     /// <summary>
     /// Initializes a new instance of the <see cref="SqliteLoopStore"/> class.
@@ -324,8 +328,14 @@ public sealed class SqliteLoopStore : ILoopStore, IDisposable
             }
             catch (SqliteException ex) when (ex.SqliteErrorCode is CorruptError or NotADatabaseError)
             {
-                SetAside(ex);
+                _damagedCopy = SetAside(ex);
                 CheckAndCreate();
+            }
+
+            if (_damagedCopy is not null)
+            {
+                RecoverLoops(_damagedCopy);
+                _damagedCopy = null;
             }
         }
         catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException)
@@ -374,7 +384,7 @@ public sealed class SqliteLoopStore : ILoopStore, IDisposable
         }
     }
 
-    private void SetAside(SqliteException error)
+    private string SetAside(SqliteException error)
     {
         using (var connection = new SqliteConnection(_connectionString))
         {
@@ -392,9 +402,109 @@ public sealed class SqliteLoopStore : ILoopStore, IDisposable
 
         _logger.LogError(
             error,
-            "The loop database {Path} is damaged. It was kept as {Backup} and a new one is started: loops created in Jellyfin are missing until they are recovered from it",
+            "The loop database {Path} is damaged. It was kept as {Backup} and a new one is started",
             _path,
             backup);
+        return backup;
+    }
+
+    /// <summary>
+    /// Copies the loops created in Jellyfin from a damaged database, up to the first one that cannot be read.
+    /// The rest of it came from the media files, which are read again.
+    /// </summary>
+    private void RecoverLoops(string damagedPath)
+    {
+        var loops = new List<StoredLoop>();
+        Exception? damage = null;
+
+        // SQLite creates these files even to read, and leaves them there.
+        var temporaryFiles = new[] { damagedPath + "-wal", damagedPath + "-shm" }.Where(f => !File.Exists(f)).ToList();
+        var connectionString = new SqliteConnectionStringBuilder { DataSource = damagedPath, Mode = SqliteOpenMode.ReadOnly, Pooling = false };
+        using (var damaged = new SqliteConnection(connectionString.ToString()))
+        {
+            try
+            {
+                damaged.Open();
+
+                // The damage may be in an index: only the tables are read.
+                using var command = Command(
+                    damaged,
+                    $"SELECT {LoopColumns}, item_id, edited_by, edited_at FROM database_loops NOT INDEXED ORDER BY rowid");
+                using var reader = command.ExecuteReader();
+                while (reader.Read())
+                {
+                    try
+                    {
+                        loops.Add(new StoredLoop(
+                            Guid.Parse(reader.GetString(10)),
+                            string.Empty,
+                            reader.GetInt32(4),
+                            ReadLoop(reader),
+                            reader.IsDBNull(11) ? null : reader.GetString(11),
+                            reader.IsDBNull(12) ? null : reader.GetString(12)));
+                    }
+                    catch (Exception ex) when (ex is FormatException or ArgumentException or InvalidCastException or InvalidOperationException)
+                    {
+                        damage = ex; // this row makes no sense, the next ones may
+                    }
+                }
+            }
+            catch (SqliteException ex)
+            {
+                damage = ex;
+            }
+
+            var paths = ReadPaths(damaged);
+            loops = loops.ConvertAll(l => l with { Path = paths.GetValueOrDefault(l.ItemId, string.Empty) });
+        }
+
+        temporaryFiles.ForEach(File.Delete);
+
+        using (var connection = Connect())
+        {
+            lock (_writeLock)
+            {
+                using var transaction = connection.BeginTransaction();
+                AddLoops(connection, loops);
+                transaction.Commit();
+            }
+        }
+
+        if (damage is null)
+        {
+            _logger.LogWarning("All the loops created in Jellyfin were recovered from {Backup}: {Count}", damagedPath, loops.Count);
+        }
+        else
+        {
+            _logger.LogError(damage, "Only {Count} loops created in Jellyfin could be recovered from {Backup}", loops.Count, damagedPath);
+        }
+    }
+
+    /// <summary>
+    /// Reads the paths of the tracks of a damaged database, up to the first one that cannot be read. They are only needed
+    /// to find a track again if its item id changes; otherwise its path is stored again when its file is read.
+    /// </summary>
+    private static Dictionary<Guid, string> ReadPaths(SqliteConnection damaged)
+    {
+        var paths = new Dictionary<Guid, string>();
+        try
+        {
+            using var command = Command(damaged, "SELECT item_id, path FROM tracks NOT INDEXED");
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                if (!reader.IsDBNull(0) && !reader.IsDBNull(1) && Guid.TryParse(reader.GetString(0), out var itemId))
+                {
+                    paths[itemId] = reader.GetString(1);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is SqliteException or InvalidOperationException)
+        {
+            // Not opened, or damaged there.
+        }
+
+        return paths;
     }
 
     /// <summary>
@@ -432,13 +542,15 @@ public sealed class SqliteLoopStore : ILoopStore, IDisposable
 
             // If the file could not be renamed last time, do not bring back loops deleted since.
             var stamp = string.Format(CultureInfo.InvariantCulture, "{0}:{1}", file.LastWriteTimeUtc.Ticks, file.Length);
-            var tracks = document?.Tracks?.Where(t => t.DatabaseLoops?.Count > 0).ToList() ?? [];
-            if (Import(tracks, stamp) is { } imported)
+            var loops = document?.Tracks?
+                .SelectMany(t => (t.DatabaseLoops ?? []).Select(l => new StoredLoop(t.ItemId, t.Path, t.SampleRate, l, null, null)))
+                .ToList() ?? [];
+            if (Import(loops, stamp) is { } imported)
             {
                 _logger.LogInformation(
                     "Imported {Imported} of the {Total} loops created in Jellyfin found in {Path}",
                     imported,
-                    tracks.Sum(t => t.DatabaseLoops!.Count),
+                    loops.Count,
                     _legacyPath);
             }
 
@@ -451,10 +563,10 @@ public sealed class SqliteLoopStore : ILoopStore, IDisposable
     }
 
     /// <summary>
-    /// Adds the loops to those already stored, which are kept if they have the same id.
+    /// Imports the loops of the former JSON file.
     /// </summary>
     /// <returns>The number of loops added, or <c>null</c> if this file was already imported.</returns>
-    private int? Import(List<LegacyTrack> tracks, string stamp)
+    private int? Import(List<StoredLoop> loops, string stamp)
     {
         using var connection = Connect();
         lock (_writeLock)
@@ -469,49 +581,61 @@ public sealed class SqliteLoopStore : ILoopStore, IDisposable
                 return null;
             }
 
-            using var findTrack = Command(
-                connection,
-                "SELECT item_id FROM tracks WHERE item_id = @item_id OR path = @path ORDER BY item_id = @item_id DESC LIMIT 1");
-            using var addTrack = Command(
-                connection,
-                "INSERT INTO tracks (item_id, path, sample_rate) VALUES (@item_id, @path, @sample_rate)");
-            using var addLoop = Command(
-                connection,
-                """
-                INSERT INTO database_loops (item_id, loop_id, name, start_sample, end_sample, sample_rate, xfade_ms,
-                                            source, score, status, is_default)
-                VALUES (@item_id, @loop_id, @name, @start_sample, @end_sample, @sample_rate, @xfade_ms,
-                        @source, @score, @status,
-                        @is_default AND NOT EXISTS (SELECT 1 FROM database_loops WHERE item_id = @item_id AND is_default))
-                ON CONFLICT DO NOTHING
-                """);
-
-            var added = 0;
-            foreach (var track in tracks)
-            {
-                SetParameters(findTrack, ("@item_id", ToText(track.ItemId)), ("@path", track.Path));
-                var itemId = track.ItemId;
-                if (findTrack.ExecuteScalar() is string known)
-                {
-                    itemId = Guid.Parse(known);
-                }
-                else
-                {
-                    SetParameters(addTrack, ("@item_id", ToText(itemId)), ("@path", track.Path), ("@sample_rate", track.SampleRate));
-                    addTrack.ExecuteNonQuery();
-                }
-
-                foreach (var loop in track.DatabaseLoops!)
-                {
-                    SetLoopParameters(addLoop, itemId, loop);
-                    SetParameters(addLoop, ("@sample_rate", track.SampleRate));
-                    added += addLoop.ExecuteNonQuery();
-                }
-            }
-
+            var added = AddLoops(connection, loops);
             transaction.Commit();
             return added;
         }
+    }
+
+    /// <summary>
+    /// Adds loops to those already stored, which are kept if they have the same id. A track that is not known yet
+    /// is added without what its file contains, so that the file is read again.
+    /// </summary>
+    /// <returns>The number of loops added.</returns>
+    private static int AddLoops(SqliteConnection connection, List<StoredLoop> loops)
+    {
+        using var findTrack = Command(
+            connection,
+            """
+            SELECT item_id FROM tracks WHERE item_id = @item_id OR (path = @path AND path <> '')
+            ORDER BY item_id = @item_id DESC LIMIT 1
+            """);
+        using var addTrack = Command(
+            connection,
+            "INSERT INTO tracks (item_id, path, sample_rate) VALUES (@item_id, @path, @sample_rate)");
+        using var addLoop = Command(
+            connection,
+            """
+            INSERT INTO database_loops (item_id, loop_id, name, start_sample, end_sample, sample_rate, xfade_ms,
+                                        source, score, status, is_default, edited_by, edited_at)
+            VALUES (@item_id, @loop_id, @name, @start_sample, @end_sample, @sample_rate, @xfade_ms,
+                    @source, @score, @status,
+                    @is_default AND NOT EXISTS (SELECT 1 FROM database_loops WHERE item_id = @item_id AND is_default),
+                    @edited_by, @edited_at)
+            ON CONFLICT DO NOTHING
+            """);
+
+        var added = 0;
+        foreach (var stored in loops)
+        {
+            SetParameters(findTrack, ("@item_id", ToText(stored.ItemId)), ("@path", stored.Path));
+            var itemId = stored.ItemId;
+            if (findTrack.ExecuteScalar() is string known)
+            {
+                itemId = Guid.Parse(known);
+            }
+            else
+            {
+                SetParameters(addTrack, ("@item_id", ToText(itemId)), ("@path", stored.Path), ("@sample_rate", stored.SampleRate));
+                addTrack.ExecuteNonQuery();
+            }
+
+            SetLoopParameters(addLoop, itemId, stored.Loop);
+            SetParameters(addLoop, ("@sample_rate", stored.SampleRate), ("@edited_by", stored.EditedBy), ("@edited_at", stored.EditedAt));
+            added += addLoop.ExecuteNonQuery();
+        }
+
+        return added;
     }
 
     private static TrackLoops? ReadTrack(SqliteConnection connection, Guid itemId)
@@ -546,32 +670,32 @@ public sealed class SqliteLoopStore : ILoopStore, IDisposable
 
         using var loopCommand = Command(
             connection,
-            """
-            SELECT loop_id, name, start_sample, end_sample, sample_rate, xfade_ms, source, score, status, is_default
-            FROM database_loops WHERE item_id = @item_id ORDER BY rowid
-            """,
+            $"SELECT {LoopColumns} FROM database_loops WHERE item_id = @item_id ORDER BY rowid",
             ("@item_id", ToText(itemId)));
         using var loopReader = loopCommand.ExecuteReader();
         var loops = new List<LoopPoint>();
         while (loopReader.Read())
         {
-            loops.Add(new LoopPoint
-            {
-                Id = loopReader.GetString(0),
-                Name = loopReader.IsDBNull(1) ? null : loopReader.GetString(1),
-                Start = loopReader.GetInt64(2),
-                End = loopReader.GetInt64(3),
-                XfadeMs = loopReader.GetInt32(5),
-                Source = Enum.Parse<LoopSource>(loopReader.GetString(6)),
-                Score = loopReader.IsDBNull(7) ? null : loopReader.GetDouble(7),
-                Status = Enum.Parse<LoopStatus>(loopReader.GetString(8)),
-                IsDefault = loopReader.GetBoolean(9),
-                Origin = LoopOrigin.Database,
-            }.Rescale(loopReader.GetInt32(4), track.SampleRate));
+            loops.Add(ReadLoop(loopReader).Rescale(loopReader.GetInt32(4), track.SampleRate));
         }
 
         return track with { DatabaseLoops = loops };
     }
+
+    private static LoopPoint ReadLoop(SqliteDataReader reader)
+        => new()
+        {
+            Id = reader.GetString(0),
+            Name = reader.IsDBNull(1) ? null : reader.GetString(1),
+            Start = reader.GetInt64(2),
+            End = reader.GetInt64(3),
+            XfadeMs = reader.GetInt32(5),
+            Source = Enum.Parse<LoopSource>(reader.GetString(6)),
+            Score = reader.IsDBNull(7) ? null : reader.GetDouble(7),
+            Status = Enum.Parse<LoopStatus>(reader.GetString(8)),
+            IsDefault = reader.GetBoolean(9),
+            Origin = LoopOrigin.Database,
+        };
 
     private static FileStamp ReadStamp(SqliteDataReader reader, int firstColumn)
         => new(
@@ -625,6 +749,11 @@ public sealed class SqliteLoopStore : ILoopStore, IDisposable
     private static string ToText(Guid id) => id.ToString("N", CultureInfo.InvariantCulture);
 
     private static string Timestamp() => DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// A loop created in Jellyfin that comes from elsewhere than the database in use.
+    /// </summary>
+    private sealed record StoredLoop(Guid ItemId, string Path, int SampleRate, LoopPoint Loop, string? EditedBy, string? EditedAt);
 
     private sealed class LegacyDocument
     {

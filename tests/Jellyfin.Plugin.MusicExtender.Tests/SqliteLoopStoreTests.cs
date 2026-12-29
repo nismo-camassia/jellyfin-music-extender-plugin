@@ -177,6 +177,85 @@ public sealed class SqliteLoopStoreTests : IDisposable
         Assert.Equal(bytes, File.ReadAllBytes(backup));
     }
 
+    [Theory]
+    [InlineData("tracks")]
+    [InlineData("tracks_path")]
+    [InlineData("sqlite_autoindex_database_loops_1")]
+    public void DamagedDatabase_LoopsCreatedInJellyfinAreRecovered(string damagedPart)
+    {
+        var ids = Enumerable.Range(0, 1000).Select(_ => Guid.NewGuid()).ToList();
+        _folder.Store.SaveFileData(ids.Select((id, i) => Track(id, "/music/" + i)).ToList());
+        var edited = ids.Take(300).ToList();
+        var mine = Loop("mine") with { Name = "Mine", XfadeMs = 5, IsDefault = true, Origin = LoopOrigin.Database };
+        var rejected = Loop("rejected") with { Status = LoopStatus.Rejected, Source = LoopSource.Auto, Score = 0.9, Origin = LoopOrigin.Database };
+        foreach (var id in edited)
+        {
+            _folder.Store.SaveDatabaseLoop(id, rejected, _user);
+            _folder.Store.SaveDatabaseLoop(id, mine, _user);
+        }
+
+        var damaged = DamagePage(damagedPart);
+
+        var store = _folder.Restart();
+
+        Assert.All(edited, id => Assert.Equal([rejected, mine], store.Get(id)!.DatabaseLoops));
+        Assert.All(store.GetFileStamps().Values, s => Assert.NotEqual(LoopFileReader.Revision, s.ReaderRevision)); // files are read again
+        Assert.Equal(600L, Query($"SELECT count(*) FROM database_loops WHERE edited_by = '{_user:N}' AND edited_at IS NOT NULL"));
+        var backup = Assert.Single(Directory.GetFiles(_folder.Path, "musicextender.db.corrupt-*"));
+        Assert.Equal(damaged, File.ReadAllBytes(backup));
+
+        // The paths are known unless they were in the damaged part, and come back with the next indexing.
+        Assert.Equal(damagedPart == "tracks" ? string.Empty : "/music/0", store.Get(ids[0])!.Stamp.Path);
+        store.SaveFileData([Track(ids[0], "/music/0")]);
+        Assert.Equal("/music/0", store.Get(ids[0])!.Stamp.Path);
+        Assert.Equal(2, store.Get(ids[0])!.DatabaseLoops.Count);
+    }
+
+    [Fact]
+    public void DamagedDatabase_LoopsBeforeTheDamageAreRecovered()
+    {
+        _folder.Store.SaveFileData([Track(_id)]);
+        for (var i = 0; i < 1000; i++)
+        {
+            _folder.Store.SaveDatabaseLoop(_id, Loop("loop-" + i) with { Name = "name-" + i }, _user);
+        }
+
+        // Unlike their ids, the names are only in the table: this is the page of the last loops.
+        _folder.Store.Dispose();
+        var position = File.ReadAllBytes(_folder.DatabasePath).AsSpan().LastIndexOf("name-999"u8);
+        DamagePage((position / (long)Query("PRAGMA page_size")!) + 1);
+
+        var loops = _folder.Restart().Get(_id)!.DatabaseLoops;
+
+        Assert.InRange(loops.Count, 900, 999);
+        Assert.Equal(Enumerable.Range(0, loops.Count).Select(i => "loop-" + i), loops.Select(l => l.Id));
+    }
+
+    [Fact]
+    public void DamagedDatabase_LoopsNotYetMovedToTheMainFileAreRecovered()
+    {
+        // As after a power cut: the last change is only in the write-ahead log.
+        _folder.Store.SaveFileData(Enumerable.Range(0, 1000).Select(i => Track(Guid.NewGuid(), "/music/" + i)).Append(Track(_id)).ToList());
+        Query("PRAGMA wal_checkpoint(TRUNCATE)");
+        _folder.Store.SaveDatabaseLoop(_id, Loop("mine"), _user);
+        using var other = new TestFolder();
+        foreach (var suffix in (string[])["", "-wal"])
+        {
+            File.Copy(_folder.DatabasePath + suffix, other.DatabasePath + suffix);
+        }
+
+        var pageSize = (long)Query("PRAGMA page_size")!;
+        var page = (long)Query("SELECT rootpage FROM sqlite_schema WHERE name = 'tracks_path'")!;
+        using (var file = File.OpenWrite(other.DatabasePath))
+        {
+            file.Position = (page - 1) * pageSize;
+            file.Write(new byte[pageSize]);
+        }
+
+        Assert.Equal("mine", Assert.Single(other.Store.Get(_id)!.DatabaseLoops).Id);
+        Assert.NotEmpty(Directory.GetFiles(other.Path, "musicextender.db.corrupt-*"));
+    }
+
     [Fact]
     public void DatabaseOfALaterVersionIsRefusedAndLeftUntouched()
     {
@@ -293,6 +372,22 @@ public sealed class SqliteLoopStoreTests : IDisposable
         {"ItemId":"{{Guid.Empty}}","Path":"/music/file-loops-only.flac","FileLastWriteUtc":"2026-11-01T10:00:00.1234567Z","SidecarLastWriteUtc":null,"SampleRate":44100,"TotalSamples":132300,"FileSource":"LegacyTags","FileLoops":[{"Id":"loop-1","Name":null,"Start":1,"End":2,"XfadeMs":0,"Source":"Manual","Score":null,"IsDefault":true,"Origin":"File"}],"DatabaseLoops":[],"Warnings":[]},
         {"ItemId":"{{_id}}","Path":"/music/x.flac","FileLastWriteUtc":"2026-11-01T10:00:00Z","SidecarLastWriteUtc":"2026-11-01T10:00:00Z","SampleRate":48000,"TotalSamples":132300,"FileSource":"None","FileLoops":[],"DatabaseLoops":[{"Id":"mine","Name":"Mine","Start":100,"End":200,"XfadeMs":5,"Source":"Manual","Score":null,"IsDefault":true,"Origin":"Database"},{"Id":"other","Name":null,"Start":300,"End":400,"XfadeMs":0,"Source":"Manual","Score":null,"IsDefault":false,"Origin":"Database"}],"Warnings":["w"]}]}
         """;
+
+    /// <summary>Closes the database and erases the first page of a table or an index.</summary>
+    private byte[] DamagePage(string name)
+    {
+        _folder.Store.Dispose();
+        return DamagePage((long)Query($"SELECT rootpage FROM sqlite_schema WHERE name = '{name}'")!);
+    }
+
+    private byte[] DamagePage(long page)
+    {
+        var pageSize = (int)(long)Query("PRAGMA page_size")!;
+        var bytes = File.ReadAllBytes(_folder.DatabasePath);
+        Array.Clear(bytes, (int)(page - 1) * pageSize, pageSize);
+        File.WriteAllBytes(_folder.DatabasePath, bytes);
+        return bytes;
+    }
 
     private object? Query(string sql)
     {
