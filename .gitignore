@@ -3,9 +3,13 @@ obj/
 .vs/
 .idea/
 artifacts/
+library/
 
 # Local Jellyfin test server data (docker-compose)
 dev/
 
 # Per-machine settings (MUSIC_DIR)
 .env
+
+# macOS
+.DS_Store
