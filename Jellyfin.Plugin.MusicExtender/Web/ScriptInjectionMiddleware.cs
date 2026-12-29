@@ -27,7 +27,7 @@ public sealed class ScriptInjectionMiddleware
     {
         _next = next;
         _logger = logger;
-        _version = ClientScriptController.ScriptHash;
+        _version = WebFiles.Version;
     }
 
     /// <summary>

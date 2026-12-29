@@ -20,7 +20,7 @@ public static class IndexHtmlInjector
     /// <summary>
     /// Builds the script tag.
     /// </summary>
-    /// <param name="version">The script version (a hash of its content), appended to the URL so that browsers fetch it again when it changes.</param>
+    /// <param name="version">The version of the web files (a hash of their content), appended to the URL so that browsers fetch it again when it changes.</param>
     /// <returns>The script tag.</returns>
     public static string ScriptTag(string version)
         => $"<script defer src=\"{ScriptPath}?v={Uri.EscapeDataString(version)}\" {Marker}></script>";

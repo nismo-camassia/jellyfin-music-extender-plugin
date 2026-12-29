@@ -31,8 +31,8 @@
   <ItemGroup>
     <None Remove="Configuration\configPage.html" />
     <EmbeddedResource Include="Configuration\configPage.html" />
-    <None Remove="Web\client.js" />
-    <EmbeddedResource Include="Web\client.js" />
+    <!-- Every file of the web part is embedded under its path ("Web/vendor/x.js") and served by Web/WebFiles.cs. -->
+    <EmbeddedResource Include="Web\**\*.js;Web\**\*.css;Web\**\*.txt" LogicalName="$([System.String]::Copy('Web/%(RecursiveDir)%(Filename)%(Extension)').Replace('\', '/'))" />
   </ItemGroup>
 
 </Project>

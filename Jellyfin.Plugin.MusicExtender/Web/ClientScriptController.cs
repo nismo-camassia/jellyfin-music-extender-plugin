@@ -1,48 +1,55 @@
 using System;
 using System.Net.Mime;
-using System.Security.Cryptography;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Net.Http.Headers;
 
 namespace Jellyfin.Plugin.MusicExtender.Web;
 
 /// <summary>
-/// Serves the web player script (issue #7) and its settings.
+/// Serves the files of the web part (issue #7) and its settings.
 /// </summary>
 [ApiController]
 [Route("MusicExtender")]
 public class ClientScriptController : ControllerBase
 {
-    private const string ResourceName = "Jellyfin.Plugin.MusicExtender.Web.client.js";
-
-    private static readonly Lazy<string> _scriptHash = new(ComputeScriptHash);
-
-    /// <summary>
-    /// Gets a short hash of the script, used in its URL so that browsers fetch it again whenever it changes.
-    /// </summary>
-    public static string ScriptHash => _scriptHash.Value;
-
     /// <summary>
     /// Gets the web player script. It is loaded by index.html before the user signs in, hence anonymous.
     /// </summary>
+    /// <param name="v">The version in the URL.</param>
     /// <returns>The script.</returns>
     /// <response code="200">Script returned.</response>
     [HttpGet("client.js")]
     [AllowAnonymous]
-    [Produces("application/javascript")]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public ActionResult GetScript()
+    public ActionResult GetScript([FromQuery] string? v) => GetFile("client.js", v);
+
+    /// <summary>
+    /// Gets any file of the web part, such as a script loaded later by the web player.
+    /// Anonymous because a script tag cannot send a token; these files are the same for everybody.
+    /// </summary>
+    /// <param name="path">The path relative to the Web folder of the plugin.</param>
+    /// <param name="v">The version in the URL.</param>
+    /// <returns>The file.</returns>
+    /// <response code="200">File returned.</response>
+    /// <response code="404">There is no such file.</response>
+    [HttpGet("Assets/{**path}")]
+    [AllowAnonymous]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public ActionResult GetFile([FromRoute] string? path, [FromQuery] string? v)
     {
-        var stream = typeof(ClientScriptController).Assembly.GetManifestResourceStream(ResourceName);
-        if (stream is null)
+        if (!WebFiles.TryOpen(path, out var content, out var contentType, out var hash))
         {
             return NotFound();
         }
 
-        // The URL carries a hash of the script (?v=), so the script can be cached for long.
-        Response.Headers.CacheControl = "public, max-age=604800";
-        return File(stream, "application/javascript; charset=utf-8");
+        // A URL with the current version (?v=) never changes content, so it can be cached for long.
+        Response.Headers.CacheControl = string.Equals(v, WebFiles.Version, StringComparison.Ordinal)
+            ? "public, max-age=604800"
+            : "no-cache";
+        return File(content, contentType, lastModified: null, entityTag: new EntityTagHeaderValue($"\"{hash}\""));
     }
 
     /// <summary>
@@ -60,11 +67,5 @@ public class ClientScriptController : ControllerBase
         {
             DefaultTargetMinutes = Plugin.Instance?.Configuration.DefaultTargetMinutes ?? 10,
         };
-    }
-
-    private static string ComputeScriptHash()
-    {
-        using var stream = typeof(ClientScriptController).Assembly.GetManifestResourceStream(ResourceName);
-        return stream is null ? "0" : Convert.ToHexStringLower(SHA256.HashData(stream).AsSpan(0, 6));
     }
 }
