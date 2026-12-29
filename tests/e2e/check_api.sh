@@ -133,6 +133,20 @@ expect "restored" 200 "$editor" GET "$(loops "$ITEM_CLICK")"
 check "the loop of the file is back" '.Loops[0] | .Status == "accepted" and .Origin == "file" and .IsDefault and .Score == 1'
 expect "a loop of the file cannot be deleted" 409 "$editor" DELETE "$(loops "$ITEM_CLICK")/$id"
 
+echo "Sidecar file with mistakes"
+sidecar="$E2E_DIR/music/nothing.loops.json"
+cat >"$sidecar" <<'JSON'
+{"loops":[{"start":1,"end":44100,"score":1e999},{"id":"loop-1","start":"x","end":2},{"id":"loop-2","start":2,"end":44100,"xfadeMs":-5}],
+ "beats":{"tempo":1e999,"positions":[1,2]}}
+JSON
+expect "batch with that track" 200 "$listener" GET "/MusicExtender/Loops?ids=$ITEM_NOTHING,$ITEM_CLICK"
+check "both tracks, with the loops that can be read" 'length == 2 and (.[0].Loops | map([.Id, .Start, .XfadeMs, .Score]) == [["loop-1", 1, 0, null], ["loop-2", 2, 0, null]]) and (.[0].Warnings | length == 4)'
+expect "beats of that track" 200 "$listener" GET "$(beats "$ITEM_NOTHING")"
+check "without tempo" '.Tempo == null and .Positions == [1, 2]'
+rm "$sidecar"
+expect "without the sidecar file" 200 "$listener" GET "$(loops "$ITEM_NOTHING")"
+check "no loop any more" '.Loops == [] and .Warnings == []'
+
 echo "Web files"
 page=$(curl -sS --compressed "$E2E_URL/web/")
 version=$(sed -n 's/.*MusicExtender\/client\.js?v=\([0-9a-f]*\)".*/\1/p' <<<"$page" | head -1)
@@ -194,6 +208,27 @@ restore() { rm -f "$data"/musicextender.db*; cp "$kept"/musicextender.db* "$data
 restart restore
 expect "original database put back" 200 "$listener" GET "$(loops "$ITEM_NOTHING")"
 check "with its loop" '.Loops | map(.Id) == ["e2e"]'
+damage_tracks() { # erases the first page of the table that holds what was read from the files
+    python3 - "$data/musicextender.db" <<'PY'
+import sqlite3
+import sys
+
+database = sqlite3.connect(sys.argv[1])
+database.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+size = database.execute("PRAGMA page_size").fetchone()[0]
+page = database.execute("SELECT rootpage FROM sqlite_schema WHERE name = 'tracks'").fetchone()[0]
+database.close()
+with open(sys.argv[1], "r+b") as file:
+    file.seek((page - 1) * size)
+    file.write(bytes(size))
+PY
+}
+rm -f "$data"/musicextender.db.corrupt-*
+restart damage_tracks
+expect "partly damaged database: reading" 200 "$listener" GET "$(loops "$ITEM_NOTHING")"
+check "the loop created in Jellyfin was recovered" '.Loops | length == 1 and .[0].Id == "e2e" and .[0].Name == "Edited" and .[0].IsDefault'
+body=$(ls "$data")
+if ls "$data"/musicextender.db.corrupt-* >/dev/null 2>&1; then ok "the damaged file was kept"; else ko "the damaged file was not kept"; fi
 expect "clean up" 204 "$editor" DELETE "$(loops "$ITEM_NOTHING")/e2e"
 
 echo

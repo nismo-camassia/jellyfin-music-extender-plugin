@@ -9,7 +9,8 @@ MUSIC_SOURCE is only read: a few tracks (FLAC, ALAC .m4a, MP3) are copied to dev
 here. Their loops and beats are arbitrary, except those of click.flac, a generated track whose loop is seamless and
 whose beats are exact. Addresses, passwords and item ids are written to dev/e2e/e2e.env, used by check_api.sh.
 
-Needs Docker, the .NET SDK and Python 3.9+, no package. Other settings: E2E_DIR, E2E_PORT, SKIP_BUILD=1.
+Needs Docker, the .NET SDK and Python 3.9+, no package. Other settings: SKIP_BUILD=1, and E2E_DIR,
+E2E_PORT and E2E_CONTAINER to have several servers at the same time.
 """
 
 import json
@@ -23,7 +24,7 @@ import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-CONTAINER = "mx-e2e-jellyfin"
+CONTAINER = os.environ.get("E2E_CONTAINER", "mx-e2e-jellyfin")
 IMAGE = "jellyfin/jellyfin:12.4"
 PORT = os.environ.get("E2E_PORT", "8097")
 URL = f"http://localhost:{PORT}"
