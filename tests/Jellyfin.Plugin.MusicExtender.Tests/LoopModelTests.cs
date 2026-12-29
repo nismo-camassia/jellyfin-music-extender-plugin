@@ -162,8 +162,79 @@ public class LoopModelTests
             44100,
             warnings);
 
-        Assert.Equal(["auto-1-5", "loop-2", "loop-3", "loop-4"], document!.Loops.Select(l => l.Id));
-        Assert.Equal(3, warnings.Count);
+        Assert.Equal(["auto-1-5", "loop-3", "loop-4", "loop-2"], document!.Loops.Select(l => l.Id));
+        Assert.Equal(2, warnings.Count);
+    }
+
+    [Fact]
+    public void LoopDocument_ALoopWithoutIdDoesNotTakeTheIdOfAnother()
+    {
+        // The edits made in Jellyfin for "loop-1" must stay on the same loop when another is added above it.
+        var warnings = new List<string>();
+        var document = LoopDocument.Parse("""{"loops": [{"start": 1, "end": 2}, {"id": "loop-1", "start": 3, "end": 4}]}""", 44100, warnings);
+
+        Assert.Equal([("loop-2", 1), ("loop-1", 3)], document!.Loops.Select(l => (l.Id, l.Start)));
+        Assert.Empty(warnings);
+    }
+
+    [Theory]
+    [InlineData("""{"id": "auto", "start": 3, "end": 4, "score": "0.9"}""")]
+    [InlineData("""{"id": "auto", "start": 3, "end": 4, "status": 1}""")]
+    [InlineData("""{"id": "auto", "start": 1.5, "end": 4}""")]
+    [InlineData("""{"id": "auto", "start": 3}""")]
+    [InlineData("3")]
+    [InlineData("null")]
+    public void LoopDocument_AWrongLoopDoesNotHideTheRest(string wrongLoop)
+    {
+        var warnings = new List<string>();
+        var document = LoopDocument.Parse(
+            $$"""{"version": null, "beats": {"positions": [1, 2]}, "loops": [{{wrongLoop}}, {"id": "hand", "start": 1, "end": 2, "source": "manual"}]}""",
+            44100,
+            warnings);
+
+        Assert.Equal("hand", Assert.Single(document!.Loops).Id);
+        Assert.Equal([1, 2], document.Beats!.Positions);
+        Assert.Contains("Loop #1", Assert.Single(warnings), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void LoopDocument_LoopsThatAreNotAListDoNotHideTheBeats()
+    {
+        var warnings = new List<string>();
+        var document = LoopDocument.Parse("""{"loops": {"start": 1, "end": 2}, "beats": {"positions": [1, 2]}}""", 44100, warnings);
+
+        Assert.Empty(document!.Loops);
+        Assert.NotNull(document.Beats);
+        Assert.Single(warnings);
+    }
+
+    [Theory]
+    [InlineData("1e999")]
+    [InlineData("-1e999")]
+    public void LoopDocument_NumbersTooBigAreIgnored(string number)
+    {
+        // Read as infinity by .NET, which cannot be written as JSON, neither in the database nor by the API.
+        var warnings = new List<string>();
+        var document = LoopDocument.Parse(
+            $$"""{"loops": [{"score": {{number}}, "start": 1, "end": 2}], "beats": {"tempo": {{number}}, "positions": [1, 2]} }""", 44100, warnings);
+
+        Assert.Null(Assert.Single(document!.Loops).Score);
+        Assert.Null(document.Beats!.Tempo);
+        Assert.Equal([1, 2], document.Beats.Positions);
+        Assert.Equal(2, warnings.Count);
+    }
+
+    [Theory]
+    [InlineData("-5", 0)]
+    [InlineData("10001", 10000)]
+    [InlineData("99999999999", 10000)]
+    public void LoopDocument_TheCrossfadeIsKeptWithinWhatTheApiAccepts(string xfadeMs, int expected)
+    {
+        var warnings = new List<string>();
+        var document = LoopDocument.Parse($$"""{"loops": [{"xfadeMs": {{xfadeMs}}, "start": 1, "end": 2}]}""", 44100, warnings);
+
+        Assert.Equal(expected, Assert.Single(document!.Loops).XfadeMs);
+        Assert.Single(warnings);
     }
 
     [Theory]

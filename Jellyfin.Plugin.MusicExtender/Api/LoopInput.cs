@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using Jellyfin.Plugin.MusicExtender.Loops;
 
 namespace Jellyfin.Plugin.MusicExtender.Api;
 
@@ -20,7 +21,7 @@ public sealed record LoopInput
     public long End { get; init; }
 
     /// <summary>Gets the crossfade at the seam, in milliseconds.</summary>
-    [Range(0, 10000)]
+    [Range(0, LoopPoint.MaxXfadeMs)]
     public int XfadeMs { get; init; }
 
     /// <summary>Gets a value indicating whether this loop becomes the default loop.</summary>

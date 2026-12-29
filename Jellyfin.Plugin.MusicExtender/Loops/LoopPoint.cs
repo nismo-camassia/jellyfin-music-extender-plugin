@@ -10,6 +10,11 @@ namespace Jellyfin.Plugin.MusicExtender.Loops;
 public sealed partial record LoopPoint
 {
     /// <summary>
+    /// The longest crossfade, in milliseconds.
+    /// </summary>
+    public const int MaxXfadeMs = 10000;
+
+    /// <summary>
     /// Gets the identifier of the loop, unique within its track.
     /// </summary>
     public required string Id { get; init; }

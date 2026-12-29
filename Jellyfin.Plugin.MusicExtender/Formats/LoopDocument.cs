@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using Jellyfin.Plugin.MusicExtender.Loops;
 
 namespace Jellyfin.Plugin.MusicExtender.Formats;
@@ -70,40 +69,70 @@ public static class LoopDocument
                 fileSampleRate));
         }
 
-        var loops = new List<LoopPoint>();
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        var index = 0;
-        foreach (var dto in doc.Loops ?? [])
-        {
-            index++;
-            if (dto?.Start is null || dto.End is null)
-            {
-                warnings.Add(string.Format(CultureInfo.InvariantCulture, "Loop #{0} has no start or end; ignored.", index));
-                continue;
-            }
+        var loops = ParseLoops(doc.Loops, warnings).Select(l => l.Rescale(documentRate, fileSampleRate)).ToList();
+        return new LoopDocumentContent(loops, ParseBeats(doc.Beats, documentRate, fileSampleRate, warnings));
+    }
 
-            loops.Add(new LoopPoint
-            {
-                Id = GetUniqueId(dto.Id, index, ids, warnings),
-                Name = dto.Name,
-                Start = dto.Start.Value,
-                End = dto.End.Value,
-                XfadeMs = dto.XfadeMs ?? 0,
-                Source = string.Equals(dto.Source, "auto", StringComparison.OrdinalIgnoreCase) ? LoopSource.Auto : LoopSource.Manual,
-                Score = dto.Score,
-                Status = ParseStatus(dto.Status, index, warnings),
-                IsDefault = dto.Default ?? false,
-                Origin = LoopOrigin.File,
-            }.Rescale(documentRate, fileSampleRate));
+    /// <summary>
+    /// Reads each loop apart from the others: a mistake in one of them must not make the rest unusable.
+    /// </summary>
+    private static List<LoopPoint> ParseLoops(JsonElement? element, ICollection<string> warnings)
+    {
+        if (element is not { ValueKind: not JsonValueKind.Null } json)
+        {
+            return [];
         }
 
-        return new LoopDocumentContent(loops, ParseBeats(doc.Beats, documentRate, fileSampleRate, warnings));
+        if (json.ValueKind != JsonValueKind.Array)
+        {
+            warnings.Add("Invalid loops: not a list.");
+            return [];
+        }
+
+        var read = new List<(int Index, LoopDto Loop)>();
+        var index = 0;
+        foreach (var item in json.EnumerateArray())
+        {
+            index++;
+            try
+            {
+                if (item.Deserialize<LoopDto>(_options) is { Start: not null, End: not null } loop)
+                {
+                    read.Add((index, loop));
+                }
+                else
+                {
+                    warnings.Add(string.Format(CultureInfo.InvariantCulture, "Loop #{0} has no start or end; ignored.", index));
+                }
+            }
+            catch (JsonException ex)
+            {
+                warnings.Add(string.Format(CultureInfo.InvariantCulture, "Loop #{0} cannot be read; ignored: {1}", index, ex.Message));
+            }
+        }
+
+        // Edits made in Jellyfin refer to these ids: a generated one must not take the id written for another loop.
+        var writtenIds = read.Select(r => r.Loop.Id).Where(LoopPoint.IsValidId).ToHashSet(StringComparer.Ordinal);
+        var usedIds = new HashSet<string>(StringComparer.Ordinal);
+        return read.Select(r => new LoopPoint
+        {
+            Id = GetUniqueId(r.Loop.Id, r.Index, writtenIds, usedIds, warnings),
+            Name = r.Loop.Name,
+            Start = r.Loop.Start!.Value,
+            End = r.Loop.End!.Value,
+            XfadeMs = ParseXfade(r.Loop.XfadeMs, r.Index, warnings),
+            Source = string.Equals(r.Loop.Source, "auto", StringComparison.OrdinalIgnoreCase) ? LoopSource.Auto : LoopSource.Manual,
+            Score = ParseScore(r.Loop.Score, r.Index, warnings),
+            Status = ParseStatus(r.Loop.Status, r.Index, warnings),
+            IsDefault = r.Loop.Default ?? false,
+            Origin = LoopOrigin.File,
+        }).ToList();
     }
 
     /// <summary>
     /// Keeps the id of a loop if it can be used in the API, otherwise generates one: the loop could not be edited without it.
     /// </summary>
-    private static string GetUniqueId(string? id, int index, HashSet<string> usedIds, ICollection<string> warnings)
+    private static string GetUniqueId(string? id, int index, HashSet<string?> writtenIds, HashSet<string> usedIds, ICollection<string> warnings)
     {
         if (LoopPoint.IsValidId(id) && usedIds.Add(id!))
         {
@@ -115,7 +144,7 @@ public static class LoopDocument
         {
             generated = "loop-" + index++.ToString(CultureInfo.InvariantCulture);
         }
-        while (!usedIds.Add(generated));
+        while (writtenIds.Contains(generated) || !usedIds.Add(generated));
 
         if (!string.IsNullOrWhiteSpace(id))
         {
@@ -123,6 +152,30 @@ public static class LoopDocument
         }
 
         return generated;
+    }
+
+    private static int ParseXfade(long? milliseconds, int index, ICollection<string> warnings)
+    {
+        var value = milliseconds ?? 0;
+        var usable = (int)Math.Clamp(value, 0, LoopPoint.MaxXfadeMs);
+        if (usable != value)
+        {
+            warnings.Add(string.Format(CultureInfo.InvariantCulture, "Loop #{0} has a crossfade of {1} ms; {2} used instead.", index, value, usable));
+        }
+
+        return usable;
+    }
+
+    private static double? ParseScore(double? score, int index, ICollection<string> warnings)
+    {
+        // A number too big for a double, such as 1e999, is read as infinity, which cannot be written as JSON again.
+        if (score is { } value && !double.IsFinite(value))
+        {
+            warnings.Add(string.Format(CultureInfo.InvariantCulture, "The score of loop #{0} is not usable; ignored.", index));
+            return null;
+        }
+
+        return score;
     }
 
     private static LoopStatus ParseStatus(string? text, int index, ICollection<string> warnings)
@@ -168,11 +221,17 @@ public static class LoopDocument
             return null;
         }
 
+        var tempo = dto.Tempo is { } value && double.IsFinite(value) && value > 0 ? dto.Tempo : null;
+        if (tempo != dto.Tempo)
+        {
+            warnings.Add("The tempo of the beats is not usable; ignored.");
+        }
+
         var rescale = documentRate > 0 && fileSampleRate > 0 && documentRate != fileSampleRate;
         return new BeatGrid
         {
             SampleRate = fileSampleRate,
-            Tempo = dto.Tempo is > 0 ? dto.Tempo : null,
+            Tempo = tempo,
             Positions = rescale ? positions.Select(p => LoopPoint.RescalePosition(p, documentRate, fileSampleRate)).ToList() : positions,
             Downbeats = dto.Downbeats ?? [],
         };
@@ -180,12 +239,11 @@ public static class LoopDocument
 
     private sealed class LoopDocumentDto
     {
-        public int Version { get; set; } = CurrentVersion;
+        public int? Version { get; set; }
 
         public int? SampleRate { get; set; }
 
-        [JsonPropertyName("loops")]
-        public List<LoopDto?>? Loops { get; set; }
+        public JsonElement? Loops { get; set; }
 
         public JsonElement? Beats { get; set; }
     }
@@ -209,7 +267,7 @@ public static class LoopDocument
 
         public long? End { get; set; }
 
-        public int? XfadeMs { get; set; }
+        public long? XfadeMs { get; set; }
 
         public string? Source { get; set; }
 
