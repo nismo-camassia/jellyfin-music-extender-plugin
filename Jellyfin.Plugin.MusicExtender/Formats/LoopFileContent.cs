@@ -45,6 +45,11 @@ public sealed record LoopFileContent
     public bool HasBeats { get; init; }
 
     /// <summary>
+    /// Gets a value indicating whether a part could not be read, e.g. for lack of permission: it must be tried again.
+    /// </summary>
+    public bool IsIncomplete { get; init; }
+
+    /// <summary>
     /// Gets the problems found while reading.
     /// </summary>
     public IReadOnlyList<string> Warnings { get; init; } = [];

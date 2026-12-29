@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Data.Common;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -110,7 +111,7 @@ public sealed class LoopIndexer
             if (cancellationToken.IsCancellationRequested)
             {
                 // Keep what was read so far: the next run goes on from there.
-                _store.SaveFileData(pending);
+                SaveBatch(pending);
                 cancellationToken.ThrowIfCancellationRequested();
             }
 
@@ -135,7 +136,7 @@ public sealed class LoopIndexer
                 pending.Add(track);
                 if (pending.Count == BatchSize)
                 {
-                    _store.SaveFileData(pending);
+                    SaveBatch(pending);
                     pending.Clear();
                 }
             }
@@ -143,7 +144,7 @@ public sealed class LoopIndexer
             progress.Report(100.0 * (i + 1) / items.Count);
         }
 
-        _store.SaveFileData(pending);
+        SaveBatch(pending);
         var summary = new IndexSummary(items.Count, read, withLoops, withWarnings);
         _logger.LogInformation(
             "Loop indexing done: {Total} audio items, {Read} files read, {WithLoops} with loops, {WithWarnings} with warnings",
@@ -205,21 +206,62 @@ public sealed class LoopIndexer
             // An entry stored without sample rate is repaired as soon as Jellyfin can tell it.
             && (stamp.SampleRate > 0 || audioInfo?.Invoke() is not { SampleRate: > 0 });
 
+    /// <summary>
+    /// Stores what was read from many files. One that cannot be stored must not prevent the others from being so.
+    /// </summary>
+    private void SaveBatch(List<TrackLoops> tracks)
+    {
+        try
+        {
+            _store.SaveFileData(tracks);
+        }
+        catch (Exception ex) when (IsAboutOneTrack(ex))
+        {
+            // Nothing was stored: the batch is a single transaction.
+            foreach (var track in tracks)
+            {
+                try
+                {
+                    _store.SaveFileData([track]);
+                }
+                catch (Exception trackError) when (IsAboutOneTrack(trackError))
+                {
+                    _logger.LogError(trackError, "Could not store the loops of {Path}", track.Stamp.Path);
+                }
+            }
+        }
+
+        // The other errors are those of the database, which would be the same for every track.
+        static bool IsAboutOneTrack(Exception ex) => ex is not (DbException or LoopStoreUnavailableException);
+    }
+
     private TrackLoops ReadFile(Guid itemId, string path, Func<AudioInfo?>? audioInfo)
     {
-        var revision = LoopFileReader.Revision;
+        AudioInfo? info = null;
         LoopFileContent content;
         try
         {
-            content = LoopFileReader.Read(path, audioInfo?.Invoke());
+            info = audioInfo?.Invoke();
+            content = LoopFileReader.Read(path, info);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
         {
-            // Read again next time: a permission can be fixed without changing the date of the file.
             _logger.LogWarning(ex, "Could not read loop metadata of {Path}", path);
-            revision = 0;
-            content = new LoopFileContent { LastWriteUtc = GetLastWriteUtc(path), Warnings = ["Could not read file: " + ex.Message] };
+
+            // The loops created in Jellyfin can neither be shown nor checked without the sample rate and the duration.
+            var stored = info is { SampleRate: > 0 } ? null : _store.Get(itemId);
+            content = new LoopFileContent
+            {
+                SampleRate = stored?.SampleRate ?? info?.SampleRate ?? 0,
+                TotalSamples = stored?.TotalSamples ?? info?.TotalSamples ?? 0,
+                LastWriteUtc = GetLastWriteUtc(path),
+                IsIncomplete = true,
+                Warnings = ["Could not read file: " + ex.Message],
+            };
         }
+
+        // Read again next time if something is missing: a permission can be fixed without changing the date of the file.
+        var revision = content.IsIncomplete ? 0 : LoopFileReader.Revision;
 
         return new TrackLoops
         {

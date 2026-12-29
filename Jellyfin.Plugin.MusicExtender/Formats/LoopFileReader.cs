@@ -58,13 +58,13 @@ public static class LoopFileReader
     }
 
     /// <summary>
-    /// Reads the loops of a media file.
+    /// Reads the loops of a media file. If its sidecar file cannot be read, the rest is, and the result is marked as incomplete.
     /// </summary>
     /// <param name="mediaPath">The path of the media file.</param>
     /// <param name="knownInfo">Audio properties known from Jellyfin, preferred over the values read by ATL.</param>
     /// <returns>What was found in the file.</returns>
-    /// <exception cref="IOException">The file or its sidecar file is missing or cannot be read.</exception>
-    /// <exception cref="UnauthorizedAccessException">Reading one of them is not permitted.</exception>
+    /// <exception cref="IOException">The file is missing or cannot be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">Reading the file is not permitted.</exception>
     public static LoopFileContent Read(string mediaPath, AudioInfo? knownInfo = null)
     {
         // Dates are taken before reading: a file changed meanwhile will be read again.
@@ -76,9 +76,11 @@ public static class LoopFileReader
 
         var warnings = new List<string>();
         var track = new ATL.Track(mediaPath);
-        var sampleRate = knownInfo is { SampleRate: > 0 } ? knownInfo.SampleRate : (int)Math.Round(track.SampleRate);
-        var durationMs = knownInfo is { DurationMs: > 0 } ? knownInfo.DurationMs : track.DurationMs;
-        var totalSamples = (long)Math.Round(durationMs * sampleRate / 1000.0);
+        var info = new AudioInfo(
+            knownInfo is { SampleRate: > 0 } ? knownInfo.SampleRate : (int)Math.Round(track.SampleRate),
+            knownInfo is { DurationMs: > 0 } ? knownInfo.DurationMs : track.DurationMs);
+        var sampleRate = info.SampleRate;
+        var totalSamples = info.TotalSamples;
         if (sampleRate <= 0)
         {
             warnings.Add("Unknown sample rate: loop positions cannot be converted to time.");
@@ -93,7 +95,18 @@ public static class LoopFileReader
         }
 
         // The beats are only in the sidecar file, which may have no loop.
-        var sidecar = ReadSidecar(mediaPath, sampleRate, warnings);
+        LoopDocumentContent? sidecar = null;
+        var sidecarFailed = false;
+        try
+        {
+            sidecar = ReadSidecar(mediaPath, sampleRate, warnings);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            warnings.Add("Could not read the sidecar file: " + ex.Message);
+            sidecarFailed = true;
+        }
+
         var beats = ValidateBeats(sidecar?.Beats, totalSamples, warnings);
 
         var (source, loops) = FindLoops(sidecar, tags, sampleRate, totalSamples, warnings);
@@ -108,6 +121,7 @@ public static class LoopFileReader
             Source = valid.Count > 0 ? source : LoopFileSource.None,
             Loops = valid,
             HasBeats = beats is not null,
+            IsIncomplete = sidecarFailed,
             Warnings = warnings,
         };
     }
@@ -119,6 +133,8 @@ public static class LoopFileReader
     /// <param name="sampleRate">The sample rate of the decoded file.</param>
     /// <param name="totalSamples">The number of samples of the file, or 0 if unknown.</param>
     /// <returns>The beats, or <c>null</c> if there are none.</returns>
+    /// <exception cref="IOException">The sidecar file cannot be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">Reading the sidecar file is not permitted.</exception>
     public static BeatGrid? ReadBeats(string mediaPath, int sampleRate, long totalSamples)
     {
         var warnings = new List<string>();

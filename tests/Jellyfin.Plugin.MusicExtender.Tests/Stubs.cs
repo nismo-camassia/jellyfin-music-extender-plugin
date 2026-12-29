@@ -27,7 +27,7 @@ internal static class Stubs
         });
     }
 
-    private static T Create<T>(Func<string, object?[], object?> onCall)
+    public static T Create<T>(Func<string, object?[], object?> onCall)
         where T : class
     {
         var proxy = DispatchProxy.Create<T, Proxy>();

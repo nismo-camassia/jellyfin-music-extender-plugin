@@ -1,10 +1,13 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.MusicExtender.Api;
 using Jellyfin.Plugin.MusicExtender.Formats;
 using Jellyfin.Plugin.MusicExtender.Loops;
+using Jellyfin.Plugin.MusicExtender.Storage;
 using MediaBrowser.Controller.Entities.Audio;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -104,6 +107,54 @@ public sealed class LoopIndexerTests : IDisposable
     }
 
     [Fact]
+    public void UnreadableFileKeepsTheEditedLoopsVisible()
+    {
+        var media = _folder.CopyFixture("legacy.flac");
+        var indexer = _folder.NewIndexer();
+        var id = Guid.NewGuid();
+        indexer.UpsertDatabaseLoop(id, media, new LoopPoint { Id = "mine", Start = 100, End = 200 }, _user);
+        File.Delete(media);
+
+        // The sample rate and the duration: those known before, then those of Jellyfin.
+        var track = indexer.GetOrIndex(id, media);
+        Assert.Equal((44100, 132300), (track.SampleRate, track.TotalSamples));
+        Assert.Equal("mine", Assert.Single(TrackLoopsDto.From(track).Loops).Id);
+        track = indexer.GetOrIndex(id, media, () => new AudioInfo(48000, 3000));
+        Assert.Equal((48000, 144000), (track.SampleRate, track.TotalSamples));
+        Assert.StartsWith("Could not read file", Assert.Single(track.Warnings), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UnreadableSidecarIsReportedAndTriedAgain()
+    {
+        if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess)
+        {
+            return; // no way to make a file unreadable
+        }
+
+        var media = _folder.CopyFixture("legacy.flac");
+        var sidecar = LoopFileReader.GetSidecarPath(media);
+        File.Copy(TestFolder.Fixture("sidecar.loops.json"), sidecar);
+        var mode = File.GetUnixFileMode(sidecar);
+        File.SetUnixFileMode(sidecar, UnixFileMode.None);
+        var indexer = _folder.NewIndexer();
+        var id = Guid.NewGuid();
+        indexer.UpsertDatabaseLoop(id, media, new LoopPoint { Id = "mine", Start = 100, End = 200, IsDefault = true }, _user);
+
+        var track = indexer.GetOrIndex(id, media);
+        Assert.Equal((44100, 132300), (track.SampleRate, track.TotalSamples));
+        Assert.Equal(LoopFileSource.LegacyTags, track.FileSource);
+        Assert.Equal(["loop-1", "mine"], track.GetEffectiveLoops().Select(l => l.Id));
+        Assert.StartsWith("Could not read the sidecar file", Assert.Single(track.Warnings), StringComparison.Ordinal);
+
+        File.SetUnixFileMode(sidecar, mode); // does not change the date of the file
+        track = indexer.GetOrIndex(id, media);
+        Assert.Equal(LoopFileSource.Sidecar, track.FileSource);
+        Assert.Empty(track.Warnings);
+        Assert.Single(track.DatabaseLoops);
+    }
+
+    [Fact]
     public void ReattachesLoopsByPathWhenItemIdChanges()
     {
         var media = _folder.CopyFixture("legacy.flac");
@@ -198,6 +249,47 @@ public sealed class LoopIndexerTests : IDisposable
         Assert.Equal(new IndexSummary(3, 1, 1, 0), second);
         Assert.Equal(new IndexSummary(3, 0, 0, 0), third);
         Assert.Single(_folder.Store.Get(changed.Id)!.FileLoops);
+    }
+
+    [Fact]
+    public async Task IndexAll_ATrackThatCannotBeStoredDoesNotStopTheOthers()
+    {
+        var items = Enumerable.Range(0, 3).Select(i => NewItem(CopyFixtureAs("legacy.flac", i + ".flac"))).ToArray();
+        var store = Stubs.Create<ILoopStore>((method, args) =>
+        {
+            if (args is [IReadOnlyCollection<TrackLoops> tracks] && tracks.Any(t => t.ItemId.Equals(items[1].Id)))
+            {
+                throw new ArgumentException("cannot be written");
+            }
+
+            return typeof(ILoopStore).GetMethod(method)!.Invoke(_folder.Store, args);
+        });
+        var indexer = new LoopIndexer(Stubs.LibraryManager(items), store, NullLogger<LoopIndexer>.Instance);
+
+        await indexer.IndexAllAsync(new Progress<double>(), CancellationToken.None);
+
+        Assert.Equal(new[] { items[0].Id, items[2].Id }.Order(), _folder.Store.GetFileStamps().Keys.Order());
+    }
+
+    [Fact]
+    public async Task IndexAll_StopsWhenTheDatabaseCannotBeUsed()
+    {
+        var calls = 0;
+        var store = Stubs.Create<ILoopStore>((method, _) =>
+        {
+            if (method == nameof(ILoopStore.GetFileStamps))
+            {
+                return new Dictionary<Guid, FileStamp>();
+            }
+
+            calls++;
+            throw new LoopStoreUnavailableException("no database");
+        });
+        var items = Enumerable.Range(0, 3).Select(i => NewItem(CopyFixtureAs("legacy.flac", i + ".flac"))).ToArray();
+        var indexer = new LoopIndexer(Stubs.LibraryManager(items), store, NullLogger<LoopIndexer>.Instance);
+
+        await Assert.ThrowsAsync<LoopStoreUnavailableException>(() => indexer.IndexAllAsync(new Progress<double>(), CancellationToken.None));
+        Assert.Equal(1, calls);
     }
 
     [Fact]
