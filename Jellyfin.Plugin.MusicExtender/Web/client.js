@@ -160,7 +160,8 @@
 
         var promise = client.getJSON(client.getUrl('MusicExtender/Items/' + itemId + '/Loops'))
             .then(function (track) {
-                var loops = (track && track.Loops) || [];
+                // Suggested and rejected loops are only for the editor.
+                var loops = ((track && track.Loops) || []).filter(function (l) { return l.Status === 'accepted'; });
                 var loop = loops.filter(function (l) { return l.IsDefault; })[0] || loops[0];
                 if (!loop || loop.EndSeconds - loop.StartSeconds < MIN_LOOP_SECONDS) {
                     return null;
