@@ -20,6 +20,10 @@
     <PackageReference Include="z440.atl.core" Version="7.18.0">
       <ExcludeAssets>runtime</ExcludeAssets>
     </PackageReference>
+    <!-- Loop database. Jellyfin 12.4 ships it with the native SQLite library (same version): not bundled either. -->
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.14">
+      <ExcludeAssets>runtime;native</ExcludeAssets>
+    </PackageReference>
   </ItemGroup>
 
   <ItemGroup>

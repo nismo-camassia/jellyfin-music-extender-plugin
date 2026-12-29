@@ -19,7 +19,10 @@ public sealed record TrackLoopsDto
     /// <summary>Gets the approximate number of samples of the file.</summary>
     public long TotalSamples { get; init; }
 
-    /// <summary>Gets the loops; empty if the track has none.</summary>
+    /// <summary>Gets a value indicating whether the beats of the track are known.</summary>
+    public bool HasBeats { get; init; }
+
+    /// <summary>Gets the loops, whatever their status; empty if the track has none.</summary>
     public IReadOnlyList<LoopDto> Loops { get; init; } = [];
 
     /// <summary>Gets the problems found in the file's loop metadata.</summary>
@@ -39,6 +42,7 @@ public sealed record TrackLoopsDto
             ItemId = track.ItemId,
             SampleRate = rate,
             TotalSamples = track.TotalSamples,
+            HasBeats = track.HasBeats,
             Warnings = track.Warnings,
             Loops = rate <= 0 ? [] : track.GetEffectiveLoops().Select(l => new LoopDto
             {
@@ -53,6 +57,12 @@ public sealed record TrackLoopsDto
                 XfadeMs = l.XfadeMs,
                 Source = l.Source == LoopSource.Auto ? "auto" : "manual",
                 Score = l.Score,
+                Status = l.Status switch
+                {
+                    LoopStatus.Accepted => "accepted",
+                    LoopStatus.Suggested => "suggested",
+                    _ => "rejected",
+                },
                 IsDefault = l.IsDefault,
                 Origin = l.Origin == LoopOrigin.Database ? "database" : "file",
             }).ToList(),

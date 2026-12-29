@@ -25,4 +25,7 @@ public sealed record LoopInput
 
     /// <summary>Gets a value indicating whether this loop becomes the default loop.</summary>
     public bool IsDefault { get; init; }
+
+    /// <summary>Gets the status, "accepted" (default) or "rejected". A rejected loop cannot be the default one.</summary>
+    public string? Status { get; init; }
 }

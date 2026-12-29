@@ -14,6 +14,12 @@ namespace Jellyfin.Plugin.MusicExtender.Formats;
 public static class LoopFileReader
 {
     /// <summary>
+    /// The revision of what this class extracts. Increase it when it learns to read something new:
+    /// every file indexed by an older revision is then read again, once.
+    /// </summary>
+    public const int Revision = 1;
+
+    /// <summary>
     /// The name of the tag holding the JSON loop document.
     /// </summary>
     public const string JsonTagName = "LOOPS";
@@ -57,8 +63,17 @@ public static class LoopFileReader
     /// <param name="mediaPath">The path of the media file.</param>
     /// <param name="knownInfo">Audio properties known from Jellyfin, preferred over the values read by ATL.</param>
     /// <returns>What was found in the file.</returns>
+    /// <exception cref="IOException">The file or its sidecar file is missing or cannot be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">Reading one of them is not permitted.</exception>
     public static LoopFileContent Read(string mediaPath, AudioInfo? knownInfo = null)
     {
+        // Dates are taken before reading: a file changed meanwhile will be read again.
+        var lastWrite = File.GetLastWriteTimeUtc(mediaPath);
+        var sidecarLastWrite = GetSidecarLastWriteUtc(mediaPath);
+
+        // ATL hides a missing or unreadable file, which would look like a file without loops: open it first to fail.
+        File.OpenRead(mediaPath).Dispose();
+
         var warnings = new List<string>();
         var track = new ATL.Track(mediaPath);
         var sampleRate = knownInfo is { SampleRate: > 0 } ? knownInfo.SampleRate : (int)Math.Round(track.SampleRate);
@@ -77,47 +92,66 @@ public static class LoopFileReader
             tags.TryAdd(field.Key, field.Value);
         }
 
-        var (source, loops) = ReadLoops(mediaPath, tags, sampleRate, totalSamples, warnings);
+        // The beats are only in the sidecar file, which may have no loop.
+        var sidecar = ReadSidecar(mediaPath, sampleRate, warnings);
+        var beats = ValidateBeats(sidecar?.Beats, totalSamples, warnings);
+
+        var (source, loops) = FindLoops(sidecar, tags, sampleRate, totalSamples, warnings);
         var valid = Validate(loops, sampleRate, totalSamples, warnings);
 
         return new LoopFileContent
         {
             SampleRate = sampleRate,
             TotalSamples = totalSamples,
-            LastWriteUtc = File.GetLastWriteTimeUtc(mediaPath),
-            SidecarLastWriteUtc = GetSidecarLastWriteUtc(mediaPath),
+            LastWriteUtc = lastWrite,
+            SidecarLastWriteUtc = sidecarLastWrite,
             Source = valid.Count > 0 ? source : LoopFileSource.None,
             Loops = valid,
+            HasBeats = beats is not null,
             Warnings = warnings,
         };
     }
 
-    private static (LoopFileSource Source, IReadOnlyList<LoopPoint> Loops) ReadLoops(
-        string mediaPath,
+    /// <summary>
+    /// Reads the beats of a media file from its sidecar file.
+    /// </summary>
+    /// <param name="mediaPath">The path of the media file.</param>
+    /// <param name="sampleRate">The sample rate of the decoded file.</param>
+    /// <param name="totalSamples">The number of samples of the file, or 0 if unknown.</param>
+    /// <returns>The beats, or <c>null</c> if there are none.</returns>
+    public static BeatGrid? ReadBeats(string mediaPath, int sampleRate, long totalSamples)
+    {
+        var warnings = new List<string>();
+        return ValidateBeats(ReadSidecar(mediaPath, sampleRate, warnings)?.Beats, totalSamples, warnings);
+    }
+
+    private static LoopDocumentContent? ReadSidecar(string mediaPath, int sampleRate, List<string> warnings)
+    {
+        var sidecar = GetSidecarPath(mediaPath);
+        return File.Exists(sidecar) ? LoopDocument.Parse(File.ReadAllText(sidecar), sampleRate, warnings) : null;
+    }
+
+    /// <summary>
+    /// Finds the first source that has loops. A document without any loop (e.g. a sidecar file holding only beats) hides nothing.
+    /// </summary>
+    private static (LoopFileSource Source, IReadOnlyList<LoopPoint> Loops) FindLoops(
+        LoopDocumentContent? sidecar,
         Dictionary<string, string> tags,
         int sampleRate,
         long totalSamples,
         List<string> warnings)
     {
         // 1. Sidecar file
-        var sidecar = GetSidecarPath(mediaPath);
-        if (File.Exists(sidecar))
+        if (sidecar is { Loops.Count: > 0 })
         {
-            var loops = LoopDocument.Parse(File.ReadAllText(sidecar), sampleRate, warnings);
-            if (loops is not null)
-            {
-                return (LoopFileSource.Sidecar, loops);
-            }
+            return (LoopFileSource.Sidecar, sidecar.Loops);
         }
 
         // 2. JSON tag
-        if (tags.TryGetValue(JsonTagName, out var json) && !string.IsNullOrWhiteSpace(json))
+        if (tags.TryGetValue(JsonTagName, out var json) && !string.IsNullOrWhiteSpace(json)
+            && LoopDocument.Parse(json, sampleRate, warnings) is { Loops.Count: > 0 } document)
         {
-            var loops = LoopDocument.Parse(json, sampleRate, warnings);
-            if (loops is not null)
-            {
-                return (LoopFileSource.JsonTag, loops);
-            }
+            return (LoopFileSource.JsonTag, document.Loops);
         }
 
         // 3. Legacy tags
@@ -146,8 +180,46 @@ public static class LoopFileReader
             valid.Add(loop);
         }
 
-        // Keep at most one default loop.
-        var defaultLoop = valid.FirstOrDefault(l => l.IsDefault);
+        // Keep at most one default loop, which must be playable.
+        var defaultLoop = valid.FirstOrDefault(l => l.IsDefault && l.Status == LoopStatus.Accepted);
         return valid.Select(l => l with { IsDefault = ReferenceEquals(l, defaultLoop) }).ToList();
+    }
+
+    /// <summary>
+    /// Drops the beats that are outside the track or out of order, and the downbeats that refer to them.
+    /// </summary>
+    private static BeatGrid? ValidateBeats(BeatGrid? beats, long totalSamples, List<string> warnings)
+    {
+        if (beats is null || beats.SampleRate <= 0)
+        {
+            return null;
+        }
+
+        var maxPosition = totalSamples > 0 ? totalSamples + (long)(EndToleranceSeconds * beats.SampleRate) : long.MaxValue;
+        var positions = new List<long>(beats.Positions.Count);
+        var newIndexes = new Dictionary<int, int>(beats.Positions.Count);
+        for (var i = 0; i < beats.Positions.Count; i++)
+        {
+            var position = beats.Positions[i];
+            if (position >= 0 && position <= maxPosition && (positions.Count == 0 || position > positions[^1]))
+            {
+                newIndexes[i] = positions.Count;
+                positions.Add(position);
+            }
+        }
+
+        var dropped = beats.Positions.Count - positions.Count;
+        if (dropped > 0)
+        {
+            warnings.Add(string.Format(CultureInfo.InvariantCulture, "{0} beats outside the track or out of order; ignored.", dropped));
+        }
+
+        return positions.Count == 0
+            ? null
+            : beats with
+            {
+                Positions = positions,
+                Downbeats = beats.Downbeats.Where(newIndexes.ContainsKey).Select(i => newIndexes[i]).Distinct().Order().ToList(),
+            };
     }
 }

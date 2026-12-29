@@ -21,6 +21,9 @@ namespace Jellyfin.Plugin.MusicExtender;
 /// </summary>
 public sealed class LoopIndexer
 {
+    // Files written per transaction by a full indexing.
+    private const int BatchSize = 500;
+
     private readonly ILibraryManager _libraryManager;
     private readonly ILoopStore _store;
     private readonly ILogger<LoopIndexer> _logger;
@@ -43,17 +46,43 @@ public sealed class LoopIndexer
     /// </summary>
     /// <param name="itemId">The item id.</param>
     /// <param name="path">The media file path.</param>
-    /// <param name="audioInfo">Provides the audio properties known by Jellyfin; only called when the file is read.</param>
+    /// <param name="audioInfo">Provides the audio properties known by Jellyfin; only called when needed to read the file.</param>
     /// <returns>The up-to-date entry.</returns>
     public TrackLoops GetOrIndex(Guid itemId, string path, Func<AudioInfo?>? audioInfo = null)
     {
-        var (track, changed) = Refresh(itemId, path, audioInfo);
-        if (changed)
+        var stored = _store.Get(itemId);
+        if (stored is not null && IsUpToDate(stored.Stamp, path, audioInfo))
         {
-            _store.Save();
+            return stored;
         }
 
-        return track;
+        var track = ReadFile(itemId, path, audioInfo);
+        _store.SaveFileData([track]);
+        return _store.Get(itemId) ?? track;
+    }
+
+    /// <summary>
+    /// Gets the beats of a track, from its sidecar file.
+    /// </summary>
+    /// <param name="track">The up-to-date entry of the track.</param>
+    /// <returns>The beats, or <c>null</c> if there are none.</returns>
+    public BeatGrid? GetBeats(TrackLoops track)
+    {
+        ArgumentNullException.ThrowIfNull(track);
+        if (!track.HasBeats)
+        {
+            return null;
+        }
+
+        try
+        {
+            return LoopFileReader.ReadBeats(track.Stamp.Path, track.SampleRate, track.TotalSamples);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not read the beats of {Path}", track.Stamp.Path);
+            return null;
+        }
     }
 
     /// <summary>
@@ -74,18 +103,22 @@ public sealed class LoopIndexer
         });
 
         int read = 0, withLoops = 0, withWarnings = 0;
+        var stamps = _store.GetFileStamps();
+        var pending = new List<TrackLoops>(BatchSize);
         for (var i = 0; i < items.Count; i++)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var item = items[i];
-            if (string.IsNullOrEmpty(item.Path))
+            if (cancellationToken.IsCancellationRequested)
             {
-                continue;
+                // Keep what was read so far: the next run goes on from there.
+                _store.SaveFileData(pending);
+                cancellationToken.ThrowIfCancellationRequested();
             }
 
-            var (track, changed) = Refresh(item.Id, item.Path, () => GetAudioInfo(item));
-            if (changed)
+            var item = items[i];
+            if (!string.IsNullOrEmpty(item.Path)
+                && !(stamps.TryGetValue(item.Id, out var stamp) && IsUpToDate(stamp, item.Path, () => GetAudioInfo(item))))
             {
+                var track = ReadFile(item.Id, item.Path, () => GetAudioInfo(item));
                 read++;
                 if (track.FileLoops.Count > 0)
                 {
@@ -97,18 +130,20 @@ public sealed class LoopIndexer
                     withWarnings++;
                     _logger.LogWarning("Loop metadata problems in {Path}: {Warnings}", item.Path, string.Join(" | ", track.Warnings));
                 }
-            }
 
-            // Persist regularly so a long first run is not lost if the server stops.
-            if (read > 0 && read % 500 == 0)
-            {
-                _store.Save();
+                // Files are read outside any transaction, then written many at a time.
+                pending.Add(track);
+                if (pending.Count == BatchSize)
+                {
+                    _store.SaveFileData(pending);
+                    pending.Clear();
+                }
             }
 
             progress.Report(100.0 * (i + 1) / items.Count);
         }
 
-        _store.Save();
+        _store.SaveFileData(pending);
         var summary = new IndexSummary(items.Count, read, withLoops, withWarnings);
         _logger.LogInformation(
             "Loop indexing done: {Total} audio items, {Read} files read, {WithLoops} with loops, {WithWarnings} with warnings",
@@ -124,27 +159,19 @@ public sealed class LoopIndexer
     /// </summary>
     /// <param name="itemId">The item id.</param>
     /// <param name="path">The media file path.</param>
-    /// <param name="loop">The loop; its origin is forced to <see cref="LoopOrigin.Database"/>.</param>
+    /// <param name="loop">The loop.</param>
+    /// <param name="userId">The user who made the change.</param>
     /// <param name="audioInfo">Provides the audio properties known by Jellyfin.</param>
     /// <returns>The updated entry.</returns>
-    public TrackLoops UpsertDatabaseLoop(Guid itemId, string path, LoopPoint loop, Func<AudioInfo?>? audioInfo = null)
+    public TrackLoops UpsertDatabaseLoop(Guid itemId, string path, LoopPoint loop, Guid userId, Func<AudioInfo?>? audioInfo = null)
     {
         ArgumentNullException.ThrowIfNull(loop);
-        var track = GetOrIndex(itemId, path, audioInfo);
-        var loops = track.DatabaseLoops.Where(l => !string.Equals(l.Id, loop.Id, StringComparison.Ordinal));
-        if (loop.IsDefault)
-        {
-            loops = loops.Select(l => l with { IsDefault = false });
-        }
-
-        var updated = track with { DatabaseLoops = loops.Append(loop with { Origin = LoopOrigin.Database }).ToList() };
-        _store.Upsert(updated);
-        _store.Save();
-        return updated;
+        GetOrIndex(itemId, path, audioInfo);
+        return _store.SaveDatabaseLoop(itemId, loop, userId);
     }
 
     /// <summary>
-    /// Removes a loop created in Jellyfin.
+    /// Removes a loop created in Jellyfin. If it replaced a loop of the file, that one is visible again.
     /// </summary>
     /// <param name="itemId">The item id.</param>
     /// <param name="path">The media file path.</param>
@@ -153,16 +180,8 @@ public sealed class LoopIndexer
     /// <returns><c>true</c> if a database loop was removed.</returns>
     public bool RemoveDatabaseLoop(Guid itemId, string path, string loopId, Func<AudioInfo?>? audioInfo = null)
     {
-        var track = GetOrIndex(itemId, path, audioInfo);
-        var remaining = track.DatabaseLoops.Where(l => !string.Equals(l.Id, loopId, StringComparison.Ordinal)).ToList();
-        if (remaining.Count == track.DatabaseLoops.Count)
-        {
-            return false;
-        }
-
-        _store.Upsert(track with { DatabaseLoops = remaining });
-        _store.Save();
-        return true;
+        GetOrIndex(itemId, path, audioInfo);
+        return _store.RemoveDatabaseLoop(itemId, loopId);
     }
 
     /// <summary>
@@ -178,60 +197,40 @@ public sealed class LoopIndexer
         return sampleRate > 0 || durationMs > 0 ? new AudioInfo(sampleRate, durationMs) : null;
     }
 
-    private (TrackLoops Track, bool Changed) Refresh(Guid itemId, string path, Func<AudioInfo?>? audioInfoProvider)
-    {
-        var existing = _store.Get(itemId);
-
-        // Same item id lost (library rebuilt): re-attach the entry found by path, keeping its database loops.
-        if (existing is null)
-        {
-            var byPath = _store.FindByPath(path);
-            if (byPath is not null && byPath.ItemId != itemId)
-            {
-                _logger.LogInformation("Re-attaching loops of {Path} from item {OldId} to {NewId}", path, byPath.ItemId, itemId);
-                _store.Remove(byPath.ItemId);
-                existing = byPath with { ItemId = itemId };
-            }
-        }
-
-        var lastWrite = GetLastWriteUtc(path);
-        var audioInfo = new Lazy<AudioInfo?>(() => audioInfoProvider?.Invoke());
-        if (existing is not null
-            && string.Equals(existing.Path, path, StringComparison.Ordinal)
-            && existing.FileLastWriteUtc == lastWrite
-            && existing.SidecarLastWriteUtc == LoopFileReader.GetSidecarLastWriteUtc(path)
+    private static bool IsUpToDate(FileStamp stamp, string path, Func<AudioInfo?>? audioInfo)
+        => stamp.ReaderRevision == LoopFileReader.Revision
+            && string.Equals(stamp.Path, path, StringComparison.Ordinal)
+            && stamp.FileLastWriteUtc == GetLastWriteUtc(path)
+            && stamp.SidecarLastWriteUtc == LoopFileReader.GetSidecarLastWriteUtc(path)
             // An entry stored without sample rate is repaired as soon as Jellyfin can tell it.
-            && (existing.SampleRate > 0 || audioInfo.Value is not { SampleRate: > 0 }))
-        {
-            return (existing, false);
-        }
+            && (stamp.SampleRate > 0 || audioInfo?.Invoke() is not { SampleRate: > 0 });
 
+    private TrackLoops ReadFile(Guid itemId, string path, Func<AudioInfo?>? audioInfo)
+    {
+        var revision = LoopFileReader.Revision;
         LoopFileContent content;
         try
         {
-            content = LoopFileReader.Read(path, audioInfo.Value);
+            content = LoopFileReader.Read(path, audioInfo?.Invoke());
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
         {
+            // Read again next time: a permission can be fixed without changing the date of the file.
             _logger.LogWarning(ex, "Could not read loop metadata of {Path}", path);
-            content = new LoopFileContent { LastWriteUtc = lastWrite, Warnings = ["Could not read file: " + ex.Message] };
+            revision = 0;
+            content = new LoopFileContent { LastWriteUtc = GetLastWriteUtc(path), Warnings = ["Could not read file: " + ex.Message] };
         }
 
-        var track = new TrackLoops
+        return new TrackLoops
         {
             ItemId = itemId,
-            Path = path,
-            FileLastWriteUtc = content.LastWriteUtc,
-            SidecarLastWriteUtc = content.SidecarLastWriteUtc,
-            SampleRate = content.SampleRate,
+            Stamp = new FileStamp(path, content.LastWriteUtc, content.SidecarLastWriteUtc, revision, content.SampleRate),
             TotalSamples = content.TotalSamples,
             FileSource = content.Source,
             FileLoops = content.Loops,
-            DatabaseLoops = existing?.DatabaseLoops ?? [],
+            HasBeats = content.HasBeats,
             Warnings = content.Warnings,
         };
-        _store.Upsert(track);
-        return (track, true);
     }
 
     private static DateTime GetLastWriteUtc(string path)
