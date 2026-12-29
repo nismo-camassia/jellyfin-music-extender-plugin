@@ -1,0 +1,234 @@
+import json
+import os
+import tempfile
+import unicodedata
+import unittest
+from unittest import mock
+
+from mx_scanner import files, rules, run
+from mx_scanner.__main__ import parse_settings
+from mx_scanner.state import State
+from mx_scanner.worker import WorkerCrash
+from tests import audio
+
+RATE = 44100
+GOOD = [(RATE // 10, RATE, 0.99), (RATE // 10 + 10, RATE + 10, 0.98), (RATE // 10 + 20, RATE + 20, 0.97)]
+BEATS = {"tempo": 120.0, "positions": [1, 2, 3], "downbeats": [0]}
+
+
+class FakeAnalyzer:
+    """The scan without the audio analysis: every track has the loop GOOD, except when the test says otherwise."""
+
+    calls = []
+    results = {}
+
+    def __init__(self, threads):
+        pass
+
+    def analyze(self, path, with_beats, timeout):
+        name = os.path.basename(path)
+        self.calls.append(name)
+        answers = self.results.get(name, [GOOD])
+        answer = answers.pop(0) if len(answers) > 1 else answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return {"rate": RATE, "samples": 2 * RATE, "candidates": answer, "beats": BEATS if with_beats else None}
+
+    def close(self):
+        pass
+
+
+class RunTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.music, self.state_folder = os.path.join(folder.name, "music"), os.path.join(folder.name, "state")
+        os.mkdir(self.music)
+        os.mkdir(self.state_folder)
+        FakeAnalyzer.calls, FakeAnalyzer.results = [], {}
+        patch = mock.patch.object(run, "Analyzer", FakeAnalyzer)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def track(self, name, **tags):
+        path = os.path.join(self.music, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        audio.tone(path, RATE, 2)
+        if tags:
+            files.write_tags(path, tags)
+        return path
+
+    def scan(self, *arguments):
+        """Returns the counts and the names of the analyzed files."""
+        settings = parse_settings(["--music", self.music, "--state", self.state_folder, *arguments], {"MX_JOBS": "2"})
+        FakeAnalyzer.calls.clear()
+        state = State(self.state_folder, settings.output)
+        try:
+            self.lines = []
+            return run.Scanner(settings, state, self.lines.append).run(), sorted(FakeAnalyzer.calls)
+        finally:
+            state.write_report()
+            state.close()
+
+    def sidecar(self, name):
+        with open(os.path.join(self.music, name + files.SIDECAR_SUFFIX), encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_second_run_does_nothing(self):
+        names = ["Ünï/曲「夜」.flac", "a [Live] 'x' \"y\".m4a", "b.mp3"]
+        for name in names:
+            self.track(name)
+        for ignored in ("._b.mp3", "@eaDir/b.mp3", ".hidden/c.mp3"):
+            path = os.path.join(self.music, ignored)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(b"not audio")
+        self.assertEqual(self.scan()[0], {"unchanged": 0, "accepted": 3})
+        self.assertEqual([loop["status"] for loop in self.sidecar("Ünï/曲「夜」")["loops"]], ["accepted"])
+        self.assertEqual(self.scan(), ({"unchanged": 3}, []))
+        self.assertEqual(self.scan("--force")[0], {"unchanged": 0, "accepted": 3})
+
+    def test_what_makes_a_file_scanned_again(self):
+        for name in ("a.mp3", "b.mp3", "c.mp3"):
+            self.track(name)
+        self.scan()
+        os.utime(os.path.join(self.music, "a.mp3"), (1, 1))
+        os.unlink(os.path.join(self.music, "b.loops.json"))
+        self.assertEqual(self.scan()[1], ["a.mp3", "b.mp3"])
+        self.assertEqual(self.scan("--min-score", "0.9")[1], ["a.mp3", "b.mp3", "c.mp3"])
+
+    def test_dry_run_writes_nothing_and_does_not_hide_files_from_the_real_one(self):
+        self.track("a.mp3")
+        self.assertEqual(self.scan("--output", "none")[0], {"unchanged": 0, "accepted": 1})
+        self.assertEqual(os.listdir(self.music), ["a.mp3"])
+        with open(os.path.join(self.state_folder, "report.tsv"), encoding="utf-8") as f:
+            self.assertIn("a.mp3\taccepted\t1\t0\t0\t0.99\t0.1\t1.0\t0.9\t0.0\t120.0\t3\t2.0", f.read())
+        self.assertEqual(self.scan()[1], ["a.mp3"])
+
+    def test_one_failing_or_crashing_file_never_stops_the_run(self):
+        for name in ("a.mp3", "b.mp3", "c.mp3", "d.mp3"):
+            self.track(name)
+        with open(os.path.join(self.music, "e.mp3"), "wb") as f:
+            f.write(b"not audio")
+        FakeAnalyzer.results = {"a.mp3": [WorkerCrash("died"), GOOD], "b.mp3": [WorkerCrash("died")], "c.mp3": [ValueError("bug")]}
+        counts, calls = self.scan()
+        self.assertEqual(counts, {"unchanged": 0, "accepted": 2, "failed": 3})
+        self.assertEqual(calls, ["a.mp3", "a.mp3", "b.mp3", "b.mp3", "c.mp3", "d.mp3"])  # crashes: tried twice
+        self.assertIn("ValueError: bug", "\n".join(self.lines))
+        self.assertEqual(self.scan()[1], ["b.mp3", "b.mp3", "c.mp3"])
+
+    def test_no_loop_no_sidecar_but_beats_are_enough(self):
+        self.track("a.mp3")
+        FakeAnalyzer.results = {"a.mp3": [[]]}
+        self.assertEqual(self.scan("--beats", "0")[0], {"unchanged": 0, "no-loop": 1})
+        self.assertEqual(os.listdir(self.music), ["a.mp3"])
+        self.scan()
+        self.assertEqual((self.sidecar("a")["loops"], self.sidecar("a")["beats"]), ([], BEATS))
+
+    def test_unreadable_sidecar_is_never_overwritten(self):
+        path = files.sidecar_path(self.track("a.mp3"))
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("{ my notes")
+        self.assertEqual(self.scan(), ({"unchanged": 0, "unreadable-loops": 1}, []))  # not even analyzed
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "{ my notes")
+
+    def test_manual_loops_of_the_sidecar_and_of_the_tags_stay_the_default(self):
+        self.track("legacy.flac", LOOPSTART="500", LOOPLENGTH="44100")
+        self.track("json.flac", LOOPS='{"loops": [{"id": "mine", "start": 7, "end": 900}]}')
+        with open(files.sidecar_path(self.track("sidecar.mp3")), "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "loops": [{"id": "mine", "start": 7, "end": 900, "default": True, "x": 1}]}, f)
+        with mock.patch.object(rules, "DUPLICATE_DISTANCE", 0.01):  # the tracks of this test last 2 s
+            self.scan()
+        self.assertEqual(self.sidecar("legacy")["loops"][0],
+                         {"id": "loop-1", "start": 500, "end": 44600, "source": "manual", "default": True})
+        self.assertEqual(self.sidecar("json")["loops"][0], {"id": "mine", "start": 7, "end": 900})
+        self.assertEqual(self.sidecar("sidecar")["loops"][0], {"id": "mine", "start": 7, "end": 900, "default": True, "x": 1})
+        for name in ("legacy", "json", "sidecar"):
+            self.assertEqual([loop.get("default") for loop in self.sidecar(name)["loops"][1:]], [None], name)
+
+    def test_tags(self):
+        paths = [self.track("a" + extension) for extension in (".flac", ".mp3", ".m4a", ".ogg")]
+        self.track("wav.wav")
+        self.assertEqual(self.scan("--output", "tags")[0], {"unchanged": 0, "accepted": 4})
+        for path in paths:
+            tags = files.read_tags(path)
+            self.assertEqual((tags["LOOPSTART"], tags["LOOPLENGTH"]), ("4410", "39690"))
+            doc = json.loads(tags["LOOPS"])
+            self.assertEqual((len(doc["loops"]), "beats" in doc), (1, False))
+        self.assertFalse(any(name.endswith(".json") for name in os.listdir(self.music)))
+        self.assertEqual(self.scan("--output", "tags"), ({"unchanged": 4}, []))  # although the tags changed the files
+
+        # Another result replaces the tags of the first scan; no accepted loop, no LOOPSTART
+        FakeAnalyzer.results = {"a.flac": [[(100, 40000, 0.9)]], "a.mp3": [[]]}
+        self.scan("--output", "tags", "--force")
+        self.assertNotIn("LOOPSTART", files.read_tags(paths[0]))
+        self.assertIn('"suggested"', files.read_tags(paths[0])["LOOPS"])
+        self.assertEqual(set(files.read_tags(paths[1])) & {"LOOPS", "LOOPSTART", "LOOPLENGTH"}, set())
+
+    def test_legacy_tags_written_by_somebody_else_are_never_touched(self):
+        path = self.track("a.flac", LOOPSTART="500", LOOPLENGTH="44100")
+        other = self.track("b.flac", LOOP_START="0.5")
+        for _ in range(2):
+            self.scan("--output", "both", "--force")
+            self.assertEqual({k: v for k, v in files.read_tags(path).items() if k.startswith("LOOPST") or k.startswith("LOOPL")},
+                             {"LOOPSTART": "500", "LOOPLENGTH": "44100"})
+            self.assertEqual(json.loads(files.read_tags(path)["LOOPS"])["loops"][0]["start"], 500)
+            self.assertNotIn("LOOPSTART", files.read_tags(other))
+
+    def test_both_outputs_are_the_same_without_the_beats(self):
+        path = self.track("a.m4a")
+        self.scan("--output", "both")
+        doc = self.sidecar("a")
+        self.assertEqual(doc.pop("beats"), BEATS)
+        self.assertEqual(json.loads(files.read_tags(path)["LOOPS"]), doc)
+
+    def test_two_files_with_the_same_sidecar(self):
+        self.track("a.mp3")
+        self.track("a.flac")
+        self.assertEqual(self.scan()[1], ["a.flac"])
+
+    def test_path_filter(self):
+        decomposed = unicodedata.normalize("NFD", "ダンス")
+        for name in ("Album [1]/a.mp3", "Album [1]/b.flac", "Album 2/a.mp3", decomposed + "/c.mp3"):
+            self.track(name)
+        self.assertEqual(self.scan("--path", "Album [1]")[1], ["a.mp3", "b.flac"])
+        self.assertEqual(self.scan("--path", "Album [1]/a.mp3", "--force")[1], ["a.mp3"])
+        self.assertEqual(self.scan("--path", "*.mp3", "--force")[1], ["a.mp3", "a.mp3", "c.mp3"])
+        self.assertEqual(self.scan("--path", "ダンス", "--force")[1], ["c.mp3"])
+        with self.assertRaisesRegex(run.ScanError, "nothing"):
+            self.scan("--path", "nothing")
+
+    def test_empty_or_read_only_music_folder(self):
+        with self.assertRaisesRegex(run.ScanError, "mounted"):
+            self.scan()
+        self.track("a.mp3")
+        with mock.patch("os.access", return_value=False):
+            with self.assertRaisesRegex(run.ScanError, "read-only"):
+                self.scan()
+            self.assertEqual(self.scan("--output", "none")[0], {"unchanged": 0, "accepted": 1})
+
+
+class MemoryBudgetTests(unittest.TestCase):
+    def test_a_track_bigger_than_the_budget_runs_alone(self):
+        budget = run.MemoryBudget(1000)
+        with budget.reserve(5000):
+            self.assertEqual(budget._free, 0)
+        with budget.reserve(400), budget.reserve(600):
+            self.assertEqual(budget._free, 0)
+        self.assertEqual(budget._free, 1000)
+
+
+class SettingsTests(unittest.TestCase):
+    def test_environment_and_options(self):
+        settings = parse_settings(["--jobs", "3"], {"MX_JOBS": "7", "MX_OUTPUT": "both", "MX_FORCE": "true", "MX_BEATS": "",
+                                                    "MX_MIN_SCORE": "0.9"})
+        self.assertEqual((settings.jobs, settings.output, settings.force, settings.beats, settings.min_score),
+                         (3, "both", True, True, 0.9))
+        for bad in ({"MX_OUTPUT": "disk"}, {"MX_FORCE": "maybe"}, {"MX_JOBS": "x"}):
+            with self.subTest(bad), self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+                parse_settings([], bad)
+
+
+if __name__ == "__main__":
+    unittest.main()
