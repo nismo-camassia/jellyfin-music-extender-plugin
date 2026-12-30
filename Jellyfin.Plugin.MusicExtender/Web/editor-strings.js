@@ -30,9 +30,11 @@
             hearTransition: 'Listen to the transition',
             score: function (s) { return 'Detection score: ' + s; },
             nowUsed: function (name) { return name + ' is now the one used'; },
+            tooShort: 'Shorter than one second: never played',
             stateActive: 'Active',
             stateSuggested: 'Suggestion',
             stateRejected: 'Rejected',
+            stateTooShort: 'Too short',
 
             // Editor
             newLoop: 'New loop',
@@ -83,12 +85,15 @@
             copy: 'Save as a copy',
             copyName: function (name) { return name + ' (copy)'; },
             useForPlayback: 'Use when extending',
+            useOnly: 'No other loop of this track can be played: this one will be used',
             reject: 'Reject',
             rejectTitle: 'Never play this loop. It can be restored later.',
             restore: 'Restore',
-            restoreTitle: 'Bring this loop back as it is in the file',
+            restoreTitle: 'Bring this loop back as it was before it was rejected',
             original: 'Undo the edits',
             originalTitle: 'Forget what was changed in Jellyfin and use the loop of the file again',
+            originalAsk: 'Undo the edits of this loop?',
+            originalText: 'The loop of the file will take its place. What was changed in Jellyfin cannot be brought back.',
             remove: 'Delete',
             removeTitle: 'Delete this loop, which only exists in Jellyfin',
             exportFile: 'Export',
@@ -111,7 +116,8 @@
                 json: 'This file is not a loop document.',
                 version: 'This file was written by a later version of Music Extender.',
                 empty: 'There is no loop in this file.',
-                range: 'The loops of this file do not fit in this track.'
+                range: 'The loops of this file do not fit in this track.',
+                short: 'The loops of this file are shorter than one second: they would never be played.'
             },
 
             leave: 'Leave without saving?',
@@ -153,9 +159,11 @@
             hearTransition: 'Écouter la transition',
             score: function (s) { return 'Score de détection : ' + s; },
             nowUsed: function (name) { return name + ' est maintenant celle utilisée'; },
+            tooShort: 'Moins d’une seconde : jamais jouée',
             stateActive: 'Active',
             stateSuggested: 'Suggestion',
             stateRejected: 'Rejetée',
+            stateTooShort: 'Trop courte',
 
             newLoop: 'Nouvelle boucle',
             name: 'Nom de la boucle',
@@ -204,12 +212,15 @@
             copy: 'Enregistrer une copie',
             copyName: function (name) { return name + ' (copie)'; },
             useForPlayback: 'Utiliser pour prolonger',
+            useOnly: 'Aucune autre boucle de cette piste ne peut être jouée : celle-ci sera utilisée',
             reject: 'Rejeter',
             rejectTitle: 'Ne jamais jouer cette boucle. Elle pourra être restaurée.',
             restore: 'Restaurer',
-            restoreTitle: 'Remettre cette boucle telle qu’elle est dans le fichier',
+            restoreTitle: 'Remettre cette boucle comme elle était avant d’être rejetée',
             original: 'Annuler les retouches',
             originalTitle: 'Oublier ce qui a été changé dans Jellyfin et reprendre la boucle du fichier',
+            originalAsk: 'Annuler les retouches de cette boucle ?',
+            originalText: 'La boucle du fichier prendra sa place. Ce qui a été changé dans Jellyfin ne pourra pas être récupéré.',
             remove: 'Supprimer',
             removeTitle: 'Supprimer cette boucle, qui n’existe que dans Jellyfin',
             exportFile: 'Exporter',
@@ -232,7 +243,8 @@
                 json: 'Ce fichier n’est pas un document de boucles.',
                 version: 'Ce fichier vient d’une version plus récente de Music Extender.',
                 empty: 'Il n’y a aucune boucle dans ce fichier.',
-                range: 'Les boucles de ce fichier ne tiennent pas dans cette piste.'
+                range: 'Les boucles de ce fichier ne tiennent pas dans cette piste.',
+                short: 'Les boucles de ce fichier durent moins d’une seconde : elles ne seraient jamais jouées.'
             },
 
             leave: 'Quitter sans enregistrer ?',

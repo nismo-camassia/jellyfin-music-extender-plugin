@@ -18,6 +18,8 @@
     /** The player ignores shorter loops (MIN_LOOP_SECONDS in client.js). */
     const MIN_LOOP_SECONDS = 1;
     const FORMAT_VERSION = 1;
+    /** Limit of the server. */
+    const MAX_NAME_LENGTH = 100;
 
     function clamp(value, min, max) {
         return Math.min(Math.max(value, min), Math.max(min, max));
@@ -135,6 +137,11 @@
 
     // ---------------------------------------------------------------- moving the markers
 
+    /** The last sample the server accepts as the end of a loop: Jellyfin only knows about how long a track is. */
+    function furthestEnd(total, rate) {
+        return total + Math.floor(rate / 10);
+    }
+
     /**
      * Moves a marker ("start" or "end") as close as possible to a position.
      * options: total (samples in the track), minLength, locked (both markers move by the same distance).
@@ -150,6 +157,12 @@
         return which === 'start'
             ? { start: clamp(target, 0, loop.end - min), end: loop.end }
             : { start: loop.start, end: clamp(target, loop.start + min, options.total) };
+    }
+
+    /** Moves a marker exactly to a position, a beat for example. Returns null if it is out of reach. */
+    function moveMarkerTo(loop, which, position, options) {
+        const moved = moveMarker(loop, which, position, options);
+        return moved[which] === position ? moved : null;
     }
 
     /** Where a marker may go: [first, last] sample. */
@@ -382,10 +395,21 @@
         return { version: FORMAT_VERSION, sampleRate: rate, loops: [out] };
     }
 
+    /** A name as short as the server wants it, not cut in the middle of a character. */
+    function cutName(name) {
+        return name.slice(0, MAX_NAME_LENGTH).replace(/[\uD800-\uDBFF]$/, '');
+    }
+
+    /** Whether a loop is too short for the player, which then ignores it. */
+    function isTooShort(start, end, rate) {
+        return end - start < MIN_LOOP_SECONDS * rate;
+    }
+
     /**
      * Reads the loops of a document for a track. Returns { loops: [{ name, start, end, xfadeMs }], sampleRate (of the
      * document), rescaled }.
-     * Throws an Error whose code is "json", "version", "empty" (no loop) or "range" (no loop fits in the track).
+     * Throws an Error whose code is "json", "version", "empty" (no loop), "range" (no loop fits in the track) or "short"
+     * (those that do would never be played).
      */
     function importDocument(text, rate, total) {
         function fail(code) {
@@ -417,19 +441,24 @@
         }
 
         const from = doc.sampleRate > 0 ? doc.sampleRate : rate;
-        const usable = loops.map(function (l) {
+        const inTrack = loops.map(function (l) {
             return {
-                name: typeof l.name === 'string' ? l.name.trim().slice(0, 100) : '',
+                name: typeof l.name === 'string' ? cutName(l.name.trim()) : '',
                 start: rescale(l.start, from, rate),
                 end: rescale(l.end, from, rate),
                 xfadeMs: Number.isInteger(l.xfadeMs) ? clamp(l.xfadeMs, 0, 10000) : 0
             };
         }).filter(function (l) {
             // Same tolerance as the server.
-            return l.start >= 0 && l.end > l.start && l.end <= total + rate / 10;
+            return l.start >= 0 && l.end > l.start && l.end <= furthestEnd(total, rate);
         });
-        if (usable.length === 0) {
+        if (inTrack.length === 0) {
             fail('range');
+        }
+
+        const usable = inTrack.filter(function (l) { return !isTooShort(l.start, l.end, rate); });
+        if (usable.length === 0) {
+            fail('short');
         }
 
         return { loops: usable, sampleRate: from, rescaled: from !== rate };
@@ -451,7 +480,9 @@
         beatRank: beatRank,
         lowerBound: lowerBound,
         beatGrid: beatGrid,
+        furthestEnd: furthestEnd,
         moveMarker: moveMarker,
+        moveMarkerTo: moveMarkerTo,
         markerRange: markerRange,
         typedPosition: typedPosition,
         edgeScroll: edgeScroll,
@@ -461,6 +492,8 @@
         summarize: summarize,
         waveColumns: waveColumns,
         rescale: rescale,
+        cutName: cutName,
+        isTooShort: isTooShort,
         exportDocument: exportDocument,
         importDocument: importDocument,
         newLoopId: newLoopId

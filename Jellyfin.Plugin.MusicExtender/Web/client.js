@@ -48,7 +48,8 @@
             loop: function (a, b) { return 'Boucle ' + a + ' → ' + b; },
             total: function (d) { return 'Durée prévue ≈ ' + d; },
             longEnough: 'La piste dure déjà assez longtemps',
-            customize: 'Personnaliser…'
+            customize: 'Personnaliser…',
+            editorFailed: 'L’éditeur n’a pas pu être chargé. Réessayez.'
         },
         en: {
             button: 'Extend track',
@@ -62,7 +63,8 @@
             loop: function (a, b) { return 'Loop ' + a + ' → ' + b; },
             total: function (d) { return 'Planned length ≈ ' + d; },
             longEnough: 'The track is already long enough',
-            customize: 'Customize…'
+            customize: 'Customize…',
+            editorFailed: 'The editor could not be loaded. Try again.'
         }
     };
 
@@ -166,7 +168,8 @@
         // Suggested and rejected loops are only for the editor.
         var loops = ((track && track.Loops) || []).filter(function (l) { return l.Status === 'accepted'; });
         var loop = loops.filter(function (l) { return l.IsDefault; })[0] || loops[0];
-        if (!loop || loop.EndSeconds - loop.StartSeconds < MIN_LOOP_SECONDS) {
+        // The editor allows exactly the minimum, which a subtraction of seconds can miss by a hair.
+        if (!loop || loop.EndSeconds - loop.StartSeconds < MIN_LOOP_SECONDS - 1e-6) {
             return null;
         }
 
@@ -192,7 +195,10 @@
             .then(chooseLoop)
             .catch(function (e) {
                 console.warn('[MusicExtender] could not get the loops of ' + itemId, e);
-                loopCache.delete(itemId); // try again next time
+                if (loopCache.get(itemId) === promise) {
+                    loopCache.delete(itemId); // try again next time
+                }
+
                 return null;
             });
         loopCache.set(itemId, promise);
@@ -234,8 +240,11 @@
         current.lastJump = null;
         updateButton();
 
-        fetchLoop(itemId).then(function (loop) {
-            if (current.itemId !== itemId) {
+        var asked = fetchLoop(itemId);
+        asked.then(function (loop) {
+            // The editor may have read or changed the loops before this answer.
+            var isOld = loopCache.has(itemId) && loopCache.get(itemId) !== asked;
+            if (current.itemId !== itemId || isOld) {
                 return;
             }
 
@@ -395,6 +404,7 @@
 
     var editorFiles = null; // Promise, once asked for
     var editor = null;
+    var editorFailed = false; // told in the menu, which opens again
 
     function loadFile(name) {
         return new Promise(function (resolve, reject) {
@@ -418,13 +428,15 @@
         });
     }
 
-    function openEditor(opener) {
+    /** press: { x, y }, where the user clicked. */
+    function openEditor(opener, press) {
         var client = api();
         var itemId = current.itemId;
         if (!client || !itemId || editor) {
             return;
         }
 
+        editorFailed = false;
         if (!editorFiles) {
             editorFiles = Promise.all([EDITOR_STYLE].concat(EDITOR_SCRIPTS).map(loadFile));
         }
@@ -440,12 +452,19 @@
                 itemId: itemId,
                 language: language(),
                 media: function () { return current.audio; },
+                press: press,
                 onTrack: updateLoops,
                 onClose: function () { editor = null; }
             });
         }).catch(function (e) {
             console.warn('[MusicExtender] could not open the loop editor', e);
             editorFiles = null; // try again next time
+            editorFailed = true;
+            if (menu) {
+                renderMenuStatus();
+            } else if (opener.isConnected) {
+                openMenu(opener);
+            }
         });
     }
 
@@ -558,6 +577,10 @@
             }
         }
 
+        if (editorFailed) {
+            lines.push(T().editorFailed);
+        }
+
         status.textContent = '';
         lines.forEach(function (line) {
             var div = document.createElement('div');
@@ -614,7 +637,7 @@
             customize.addEventListener('click', function (e) {
                 e.stopPropagation();
                 closeMenu();
-                openEditor(anchor);
+                openEditor(anchor, { x: e.clientX, y: e.clientY });
             });
             menu.appendChild(customize);
         }
@@ -652,6 +675,7 @@
 
         menu.remove();
         menu = null;
+        editorFailed = false;
         document.removeEventListener('click', onOutsideClick, true);
         document.removeEventListener('keydown', onMenuKey, true);
     }

@@ -141,6 +141,7 @@
 .mxeOpen:focus-visible::after { outline: 2px solid var(--mxe-text); outline-offset: -2px; }
 .mxeName { grid-column: 1 / 3; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mxeTimes, .mxeLength { font-size: .9em; font-variant-numeric: tabular-nums; }
+.mxeShort { grid-column: 1 / 3; font-size: .9em; color: var(--mxe-error); }
 
 .mxeStrip { position: relative; height: .9em; border-radius: .2em; background: var(--mxe-hover); overflow: hidden; }
 .mxePart { position: absolute; top: 0; bottom: 0; border-radius: .2em; background: var(--mxe-accent); }
@@ -245,17 +246,15 @@
 
 .mxeZoom:hover { background: var(--mxe-hover); color: var(--mxe-text); }
 
-/* Lanes */
-.mxeLanes { flex: 1 1 auto; display: flex; flex-direction: column; gap: .9em; min-height: 24em; }
+/* Lanes: both of the same height, never smaller than their left column (no overflow here, or it would be cut). */
+.mxeLanes { flex: 1 0 auto; display: flex; flex-direction: column; gap: .9em; }
 .mxeLane {
-    flex: 1 1 0;
-    min-height: 0;
+    flex: 1 0 0;
     display: grid;
     grid-template-columns: 12.5em minmax(0, 1fr);
     border-radius: .3em;
     background: var(--mxe-panel);
     box-shadow: inset 3px 0 0 transparent;
-    overflow: hidden;
 }
 
 .mxeActiveLane { box-shadow: inset 3px 0 0 var(--mxe-accent); }
@@ -296,6 +295,7 @@
     min-height: 8em;
     overflow: hidden;
     border-left: 1px solid var(--mxe-line);
+    border-radius: 0 .3em .3em 0;
     cursor: pointer;
     touch-action: pan-y;
     user-select: none;
@@ -350,6 +350,7 @@
 
 .mxeUse input:checked { border-color: var(--mxe-accent); background: var(--mxe-accent); }
 .mxeUse input:checked::before { content: ""; width: .3em; height: .6em; margin-top: -.12em; border: solid var(--mxe-on-accent); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.mxeUse input:disabled, .mxeUse input:disabled + span { opacity: .6; cursor: default; }
 .mxeFile { display: none; }
 
 /* Questions */
@@ -365,6 +366,15 @@
 
 @media (min-width: 40em) and (max-width: 70em) {
     .mxeActions .mxeLabel { display: none; }
+}
+
+/* Laptops: the button that plays goes next to the name of the marker, so that both lanes fit in the window. */
+@media (min-width: 54.01em) and (max-height: 48em) {
+    .mxeEditing .mxeBody { gap: .7em; }
+    .mxeLaneHead { display: grid; grid-template-columns: 1fr auto; align-content: center; gap: .35em; padding: .5em .9em .5em 1.1em; }
+    .mxeTime, .mxeDetail, .mxeNudge { grid-column: 1 / 3; }
+    .mxeLaneHead > .mxeButton { grid-area: 1 / 2; padding: .35em !important; }
+    .mxeLaneHead > .mxeButton .mxeLabel { display: none; }
 }
 
 @media (max-width: 54em), (max-height: 34em) {
@@ -395,14 +405,13 @@
     .mxeZoomTools { order: 3; margin-left: auto; padding-left: 0; border-left: 0; }
     .mxeZoom { min-width: 3.4em; }
 
-    .mxeLanes { min-height: 25em; }
     .mxeLane { display: flex; flex-direction: column; box-shadow: none; }
     .mxeLaneHead { display: grid; grid-template-columns: auto minmax(6.5em, 1fr) auto auto; align-items: center; gap: .1em .5em; padding: .45em .5em; }
     .mxeLaneName, .mxeLaneHead > .mxeButton .mxeLabel { display: none; }
     .mxeLaneHead > .mxeButton { padding: .5em !important; }
     .mxeDetail { grid-column: 1 / 5; grid-row: 2; min-height: 0; }
     .mxeNudge .paper-icon-button-light { padding: .3em; }
-    .mxeLaneView { flex: 1 1 auto; min-height: 7em; border-left: 0; }
+    .mxeLaneView { flex: 1 1 auto; min-height: 7em; border-left: 0; border-radius: 0 0 .3em .3em; }
 
     .mxeFooter { flex-wrap: wrap; padding: .5em .6em !important; }
     .mxeMessage { order: -1; flex: 1 0 100%; text-align: center; }

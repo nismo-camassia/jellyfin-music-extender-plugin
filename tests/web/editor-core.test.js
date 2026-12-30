@@ -107,6 +107,19 @@ test('a locked move never changes the length of the loop', () => {
     assert.deepEqual(core.moveMarker(loop, 'end', 0, LOCKED), { start: 0, end: 400 });
 });
 
+test('moveMarkerTo gives a position exactly, or nothing', () => {
+    const loop = { start: 200, end: 600 };
+    assert.deepEqual(core.moveMarkerTo(loop, 'start', 500, LIMITS), { start: 500, end: 600 });
+    assert.equal(core.moveMarkerTo(loop, 'start', 501, LIMITS), null);
+    assert.deepEqual(core.moveMarkerTo(loop, 'start', 600, LOCKED), { start: 600, end: 1000 });
+    assert.equal(core.moveMarkerTo(loop, 'start', 601, LOCKED), null);
+});
+
+test('furthestEnd follows the rule of the server, in whole samples', () => {
+    assert.equal(core.furthestEnd(1000, 44100), 5410);
+    assert.equal(core.furthestEnd(1000, 22055), 3205);
+});
+
 test('markerRange', () => {
     const loop = { start: 200, end: 600 };
     assert.deepEqual(core.markerRange(loop, 'start', LIMITS), [0, 500]);
@@ -236,7 +249,7 @@ test('importDocument rescales, and assumes the rate of the track when there is n
     const back = core.importDocument(text, RATE, 60 * RATE);
     assert.equal(back.rescaled, true);
     assert.deepEqual([back.loops[0].start, back.loops[0].end], [44100, 441000]);
-    assert.equal(core.importDocument('{"loops":[{"start":1,"end":2}]}', RATE, 60 * RATE).loops[0].end, 2);
+    assert.equal(core.importDocument('{"loops":[{"start":1,"end":50000}]}', RATE, 60 * RATE).loops[0].end, 50000);
 });
 
 test('importDocument says what is wrong', () => {
@@ -257,11 +270,22 @@ test('importDocument says what is wrong', () => {
     assert.equal(code('{"loops":[{"start":"1","end":2}]}'), 'empty');
     assert.equal(code('{"loops":[{"start":5,"end":2}]}'), 'range');
     assert.equal(code('{"loops":[{"start":5,"end":99999999}]}'), 'range');
+    assert.equal(code(`{"loops":[{"start":5,"end":${60 * RATE + 4410}}]}`), 'none');
+    assert.equal(code(`{"loops":[{"start":5,"end":${60 * RATE + 4411}}]}`), 'range');
+    assert.equal(code('{"loops":[{"start":5,"end":44104}]}'), 'short');
+    assert.equal(code('{"loops":[{"start":5,"end":44105}]}'), 'none');
 });
 
 test('importDocument keeps the usable loops only', () => {
-    const back = core.importDocument('{"loops":[{"start":5,"end":2},{"start":1,"end":2,"name":" x ","default":true},null]}', RATE, 60 * RATE);
-    assert.deepEqual(back.loops, [{ name: 'x', start: 1, end: 2, xfadeMs: 0 }]);
+    const back = core.importDocument('{"loops":[{"start":5,"end":2},{"start":5,"end":9},{"start":1,"end":50000,"name":" x ","default":true},null]}', RATE, 60 * RATE);
+    assert.deepEqual(back.loops, [{ name: 'x', start: 1, end: 50000, xfadeMs: 0 }]);
+});
+
+test('cutName keeps 100 characters, and whole ones', () => {
+    assert.equal(core.cutName('Main'), 'Main');
+    assert.equal(core.cutName('x'.repeat(130)), 'x'.repeat(100));
+    assert.equal(core.cutName('x'.repeat(98) + '🎵🎵'), 'x'.repeat(98) + '🎵');
+    assert.equal(core.cutName('x'.repeat(99) + '🎵'), 'x'.repeat(99));
 });
 
 test('newLoopId follows the rule of the format', () => {

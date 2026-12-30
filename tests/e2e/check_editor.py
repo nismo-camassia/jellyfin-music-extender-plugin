@@ -187,6 +187,38 @@ class Page:
         mouse.up()
         self.page.wait_for_timeout(350)
 
+    def double_click(self, locator, gap):
+        """Presses twice at the same place, with some milliseconds between, whatever takes the place of the element."""
+        box = locator.bounding_box()
+        mouse = self.page.mouse
+        mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        for count in (1, 2):
+            mouse.down(click_count=count)
+            mouse.up(click_count=count)
+            self.page.wait_for_timeout(gap)
+
+    def undo_all(self):
+        self.run("() => { while (editor.moves.length) editor.undo(); }")
+
+    def say_is(self, message):
+        """Waits for a message, then removes it, since the next one can be the same."""
+        self.page.wait_for_function("text => document.querySelector('.mxeMessage').textContent === text", arg=message)
+        self.run("() => editor.say('')")
+
+    def choose_file(self, content):
+        with self.page.expect_file_chooser() as chooser:
+            self.page.get_by_role("button", name="Import").click()
+        chooser.value.set_files({"name": "x.json", "mimeType": "application/json", "buffer": content.encode()})
+        self.page.wait_for_timeout(250)
+
+    def reopen(self):
+        """Closes the dialog, forgets what was saved, and opens the list again."""
+        self.page.locator(".mxeHeader").get_by_label("Close").click()
+        self.page.wait_for_selector(".mxeDialog", state="detached")
+        self.page.wait_for_timeout(300)
+        clean()
+        self.open_list()
+
     def shot(self, name):
         if SCREENSHOTS:
             self.page.screenshot(path=f"{SCREENSHOTS}/{self.browser_name}/{name}.png")
@@ -246,7 +278,7 @@ def check_jump(p):
           out.unevenTimes += end / rate * rate !== end;
           const plan = core.previewPlan('transition', { start, end }, { total, before: rate / 2, after: rate / 2 });
           const context = new OfflineAudioContext(1, plan.length + 2000, rate);
-          const playing = MusicExtenderEditorAudio.Player.schedule(context, buffer, plan, .0137);
+          const playing = MusicExtenderEditorAudio.Player.schedule(context, buffer, plan, .0137, 1);
           const heard = (await context.startRendering()).getChannelData(0);
           const first = Math.round(playing.when * rate);
           for (let i = 500; i < plan.length - 500; i++) out.wrong += Math.abs(heard[first + i] - noise[core.planPosition(plan, i)]) > 1e-6;
@@ -295,6 +327,29 @@ def check_heard(p):
     p.run("() => editor.setSpan(editor.span * 2)")
     p.run("() => editor.setSpan(editor.span / 2)")
     check("the waveform is still drawn", p.run("() => document.querySelector('.mxeLane-start canvas').toDataURL()") == drawn)
+
+
+def check_volume(p):
+    print("- the volume of the player")
+    page = p.page
+    # How loud the preview is, compared with the track: what is recorded holds exact copies of its samples, but for the volume.
+    level = """async () => {
+      window.recording = [];
+      editor.listen('from', editor.draft, editor.draft.id, 10 * 44100);
+      while (window.recording.length < 12) await new Promise(done => setTimeout(done, 20));
+      const peak = samples => samples.reduce((most, v) => Math.max(most, Math.abs(v)), 0);
+      return peak(window.recording.slice(4, 12).flatMap(part => Array.from(part))) / editor.sound.summary.peak;
+    }"""
+    p.run("() => { const a = document.querySelector('audio.mediaPlayerAudio'); window.volume = a.volume; a.volume = .2; }")
+    heard = p.run(level)
+    check("a preview is as loud as the player", abs(heard - 0.2) < 0.01, heard)
+    p.run("() => { document.querySelector('audio.mediaPlayerAudio').volume = .05; }")
+    page.wait_for_timeout(200)
+    gain = p.run("() => editor.sound.player.current.output.gain.value")
+    check("and follows it", abs(gain - 0.05) < 0.001, gain)
+    p.run("() => { editor.stop(); document.querySelector('audio.mediaPlayerAudio').muted = true; }")
+    equal("a muted player gives a muted preview", p.run(level), 0)
+    p.run("() => { window.recording = null; editor.stop(); const a = document.querySelector('audio.mediaPlayerAudio'); a.muted = false; a.volume = window.volume; }")
 
 
 # ---------------------------------------------------------------- the editor
@@ -396,6 +451,20 @@ def check_moving(p):
     p.run("() => { while (editor.moves.length) editor.undo(); }")
     equal("everything can be undone", (p.draft(), p.run("() => editor.changed()")), ((start, end), False))
 
+    page.get_by_role("button", name="Magnet").click()
+    p.drag("start", 8)
+    p.drag("start", -9)
+    equal("a drag that ends on the same beat leaves nothing to undo", (p.draft(), page.locator(".mxeUndo").is_disabled()), ((start, end), True))
+    page.get_by_role("button", name="Magnet").click()
+    p.run("() => editor.moveTo('end', 9.2 * 44100)")
+    page.get_by_role("button", name="Next beat").first.click()
+    equal("a beat too close to B is out of reach", p.draft()[0], start)
+    p.run("() => { editor.moveTo('end', 59.7 * 44100); editor.locked = true; }")
+    page.get_by_role("button", name="Next beat").first.click()
+    equal("and one that would push B out of the track", p.draft()[0], start)
+    p.run("() => { editor.locked = false; }")
+    p.undo_all()
+
 
 def check_typing(p):
     print("- typing both positions")
@@ -425,6 +494,95 @@ def check_typing(p):
     page.get_by_label("Name of the loop").fill("")
     equal("back to the loop of the file", (p.draft(), p.run("() => editor.changed()")), ((8 * RATE, 40 * RATE), False))
     page.locator(".mxeLane-start .mxeMarker").focus()
+
+    # The decoded track can be longer than what Jellyfin knows, up to which the server accepts a loop.
+    p.run("() => { editor.track.TotalSamples -= 44100; }")
+    last.fill("0:59.9")
+    last.press("Enter")
+    equal("B stays where the server accepts it", page.locator("#mxeDetail-end").inner_text(), "Between 0:09.000 and 0:59.100")
+    last.fill("0:59.1")
+    last.press("Enter")
+    equal("up to its limit", p.draft()[1], round(59.1 * RATE))
+    p.run("() => { editor.track.TotalSamples += 44100; }")
+    p.undo_all()
+
+
+def check_layout(p):
+    print("- smaller windows")
+    for width, height in ((1366, 768), (1366, 740), (1280, 720), (1366, 650), (900, 600), (1366, 540), (860, 700), (780, 360)):
+        p.page.set_viewport_size({"width": width, "height": height})
+        p.page.wait_for_timeout(150)
+        cut = p.run("""() => [...document.querySelectorAll('.mxeLane')].flatMap(lane => {
+          const outer = lane.getBoundingClientRect();
+          return [...lane.querySelectorAll('.mxeLaneHead > *, .mxeLaneView')].filter(e => {
+            const r = e.getBoundingClientRect(); return r.height > 0 && (r.top < outer.top - 1 || r.bottom > outer.bottom + 1); });
+        }).map(e => e.className)""")
+        equal(f"{width}x{height}: nothing of the lanes is cut", cut, [])
+        p.shot(f"window-{width}x{height}")
+    p.page.set_viewport_size({"width": 1440, "height": 900})
+    p.page.wait_for_timeout(150)
+
+
+def check_clicked_buttons(p):
+    print("- the space bar after a click on a button")
+    page = p.page
+    for name, change in (("1 ms later", 44), ("Next beat", RATE // 2 - 44), ("Magnet", 0), ("Zoom in", 0)):
+        before = p.draft()[0]
+        button = page.get_by_role("button", name=name).first
+        button.click()
+        state = p.run("() => [editor.draft.start, editor.magnet, editor.span]")
+        page.keyboard.press(" ")
+        page.wait_for_function("() => editor.sound.player.playing")
+        equal(f"'{name}' is not pressed again, the transition plays", (p.run("() => [editor.draft.start, editor.magnet, editor.span, editor.playing.kind]"), state[0]),
+              (state + ["transition"], before + change))
+        page.keyboard.press(" ")
+        equal("then stops", p.run("() => [editor.playing, editor.draft.start, editor.magnet, editor.span]"), [None] + state)
+    page.get_by_role("button", name="Undo").click()
+    page.keyboard.press(" ")
+    equal("'Undo' neither", (p.run("() => editor.moves.length"), p.run("() => editor.playing.kind")), (1, "transition"))
+    page.keyboard.press(" ")
+    page.get_by_role("button", name="Magnet").click()
+    page.locator(".mxeZoom").click()
+    p.undo_all()
+
+
+def check_double_clicks(p):
+    print("- double clicks")
+    page = p.page
+    p.reopen()
+    for gap in (120, 200):
+        p.double_click(page.locator(".mxeOpen").nth(1), gap)
+        p.wait_ready()
+        equal(f"{gap} ms: a row opens the editor, and nothing more", p.run("() => [editor.view, editor.playing]"), ["edit", None])
+        page.get_by_label("Back to the list").click()
+        page.wait_for_selector(".mxeListing")
+
+        p.open_loop("Loop 1")
+        p.double_click(page.get_by_role("button", name="Save as a copy"), gap)
+        page.wait_for_timeout(500)
+        equal(f"{gap} ms: one copy", [l.get("Name") for l in loops_of("CLICK")], [None, None, "Loop 1 (copy)"])
+        p.reopen()
+
+        p.open_loop("Loop 1")
+        page.get_by_role("button", name="Reject").click()
+        page.wait_for_selector(".mxe-rejected")
+        p.open_loop("Loop 1")
+        p.double_click(page.get_by_role("button", name="Restore"), gap)
+        page.wait_for_timeout(500)
+        equal(f"{gap} ms: a loop restored stays so", (p.message(), loops_of("CLICK")[0]["Status"]), ("Loop restored", "accepted"))
+        p.reopen()
+    page.keyboard.press("Escape")
+    page.wait_for_selector(".mxeDialog", state="detached")
+    page.wait_for_timeout(300)
+    page.locator(".musicExtenderButton:visible").first.click()
+    p.double_click(page.locator(".musicExtenderCustomize"), 150)
+    page.wait_for_timeout(500)
+    equal("on 'Customize…', the dialog opens and stays", p.run("() => !editor.closed && editor.view"), "list")
+    p.open_loop("Loop 1")
+    start = p.draft()[0]
+    p.double_click(page.get_by_role("button", name="1 ms later").first, 80)
+    equal("both clicks count on the buttons that move a marker", p.draft()[0], start + 88)
+    p.undo_all()
 
 
 def check_view(p):
@@ -523,7 +681,7 @@ def check_saving(p):
     page.keyboard.press("Escape")
     equal("Escape goes on editing", (page.locator(".mxeQuestion").count(), p.draft()[1]), (0, 32 * RATE))
     save.click()
-    page.wait_for_function("() => document.querySelector('.mxeMessage').textContent === 'Loop updated'")
+    p.say_is("Loop updated")
     loop = next(l for l in loops_of("CLICK") if l["IsDefault"])
     equal("saved on the server, under the same id", (loop["End"], loop["Origin"], loop["OverridesFile"], loop["Source"]), (32 * RATE, "database", True, "manual"))
     state = p.run("() => MusicExtender.state()")
@@ -533,7 +691,7 @@ def check_saving(p):
     page.get_by_label("Name of the loop").fill("Mine")
     page.get_by_label("Time of B").fill("24")
     page.get_by_role("button", name="Save as a copy").click()
-    page.wait_for_function("() => document.querySelector('.mxeMessage').textContent.startsWith('Copy saved')")
+    p.say_is("Copy saved. You are now editing the copy.")
     loops = loops_of("CLICK")
     copy = next(l for l in loops if l.get("Name") == "Mine")
     equal("a copy leaves the original as it was", (len(loops), copy["End"], copy["IsDefault"], loop in loops), (3, 24 * RATE, False, True))
@@ -542,16 +700,30 @@ def check_saving(p):
 
     page.get_by_label("Use when extending").check()
     save.click()
-    page.wait_for_function("() => document.querySelector('.mxeMessage').textContent === 'Loop updated'")
+    p.say_is("Loop updated")
     equal("it can be made the one in use", p.run("() => MusicExtender.state().loop.end"), 24)
     page.get_by_role("button", name="Delete").click()
     page.locator(".mxeQuestion").get_by_role("button", name="Delete").click()
     page.wait_for_selector(".mxeListing")
     equal("deleted", len(loops_of("CLICK")), 2)
 
+    # The edited loop, rejected by mistake.
     p.open_loop("Loop 1")
+    page.get_by_role("button", name="Reject").click()
+    page.wait_for_selector(".mxe-rejected")
+    p.open_loop("Loop 1")
+    page.get_by_role("button", name="Restore").click()
+    p.say_is("Loop restored")
+    equal("restoring a rejected loop keeps its edits", (p.draft()[1], p.run("() => MusicExtender.state().loop.end")), (32 * RATE, 32))
+
     page.get_by_role("button", name="Undo the edits").click()
-    page.wait_for_function("() => document.querySelector('.mxeMessage').textContent === 'Loop restored'")
+    equal("undoing the edits asks first", page.locator(".mxeQuestion h3").inner_text(), "Undo the edits of this loop?")
+    p.shot("undo-edits")
+    page.locator(".mxeQuestion").get_by_role("button", name="Cancel").click()
+    equal("and can be cancelled", (p.draft()[1], len([l for l in loops_of("CLICK") if l["Origin"] == "database"])), (32 * RATE, 1))
+    page.get_by_role("button", name="Undo the edits").click()
+    page.locator(".mxeQuestion").get_by_role("button", name="Undo the edits").click()
+    p.say_is("Loop restored")
     equal("the loop of the file is back", (p.draft()[1], p.run("() => MusicExtender.state().loop.end")), (40 * RATE, 40))
 
     page.get_by_role("button", name="Reject").click()
@@ -559,13 +731,13 @@ def check_saving(p):
     equal("a rejected loop is no longer played", p.run("() => MusicExtender.state().loop"), None)
     p.open_loop("Loop 1")
     page.get_by_role("button", name="Restore").click()
-    page.wait_for_function("() => document.querySelector('.mxeMessage').textContent === 'Loop restored'")
+    p.say_is("Loop restored")
     equal("then restored", (p.run("() => MusicExtender.state().loop.end"), next(l for l in loops_of("CLICK") if l["IsDefault"])["Origin"]), (40, "file"))
 
     page.get_by_label("Back to the list").click()
     p.open_loop("Loop 2")
     page.get_by_role("button", name="Approve").click()
-    page.wait_for_function("() => document.querySelector('.mxeMessage').textContent === 'Loop approved'")
+    p.say_is("Loop approved")
     equal("a suggestion is approved under its own id",
           sorted((l["Status"], l["IsDefault"]) for l in loops_of("CLICK")), [("accepted", False), ("accepted", True)])
 
@@ -574,9 +746,64 @@ def check_saving(p):
     p.open_loop("Loop 2")
     equal("saving a rejected loop tells that it will be played", save.count(), 0)
     page.get_by_role("button", name="Approve").click()
-    page.wait_for_function("() => document.querySelector('.mxeMessage').textContent === 'Loop approved'")
+    p.say_is("Loop approved")
     equal("and approves it", [l["Status"] for l in loops_of("CLICK")], ["accepted", "accepted"])
+
+    p.reopen()
+    p.open_loop("Loop 2")
+    page.get_by_role("button", name="Reject").click()
+    page.wait_for_selector(".mxe-rejected")
+    p.open_loop("Loop 2")
+    page.get_by_role("button", name="Restore").click()
+    p.say_is("Loop restored")
+    equal("a rejected suggestion is a suggestion again", [l["Status"] for l in loops_of("CLICK")], ["accepted", "suggested"])
     clean()
+
+
+def check_names(p):
+    print("- names")
+    page = p.page
+    p.reopen()
+    p.open_loop("Loop 1")
+    name = page.get_by_label("Name of the loop")
+    name.fill("Main theme")
+    page.get_by_role("button", name="Update").click()
+    p.say_is("Loop updated")
+    name.fill("")
+    page.locator(".mxeLane-start .mxeMarker").focus()
+    equal("an erased name does not come back", (name.input_value(), name.get_attribute("placeholder")), ("", "Loop 1"))
+    page.wait_for_timeout(500)  # not a double click
+    page.get_by_role("button", name="Update").click()
+    p.say_is("Loop updated")
+    equal("and is erased", loops_of("CLICK")[0].get("Name"), None)
+
+    # As read from a file: the server does not take such a name.
+    p.reopen()
+    long = "🎵" + "x" * 130
+    p.run("name => { editor.track.Loops[1].Name = name; editor.showList(); }", long)
+    page.locator(".mxe-suggested .mxeTick").click()
+    page.wait_for_function("() => editor.track.Loops[1].Status === 'accepted'")
+    equal("a loop with a long name can be approved", loops_of("CLICK")[1]["Name"], long[:99])
+    reason = p.run("name => editor.request('PUT', 'Items/' + editor.host.itemId + '/Loops/x', { Name: name, Start: 0, End: 99999, XfadeMs: 0 }).catch(e => e.message)", long)
+    check("a value refused by the server is explained", "Name" in reason and "100" in reason, reason)
+    clean()
+
+
+def check_short_loop(p):
+    print("- a loop too short to be played")
+    page = p.page
+    call("PUT", f"/MusicExtender/Items/{ENV['ITEM_CLICK']}/Loops/short", {"Start": RATE, "End": RATE * 3 // 2, "IsDefault": True}, ADMIN)
+    page.locator(".mxeHeader").get_by_label("Close").click()
+    page.wait_for_selector(".mxeDialog", state="detached")
+    page.wait_for_timeout(300)
+    p.open_list()
+    equal("the list tells it", (page.locator(".mxeShort").all_inner_texts(), p.run("() => MusicExtender.state().loop")),
+          (["Shorter than one second: never played"], None))
+    p.shot("too-short")
+    p.open_loop("Loop 3")
+    equal("and the editor", page.locator(".mxeChip").inner_text(), "Too short")
+    p.reopen()
+    p.open_loop("Loop 1")
 
 
 def check_slow_server(p):
@@ -591,28 +818,21 @@ def check_slow_server(p):
       };
     }""")
 
-    def reopen():
-        page.get_by_label("Close").click()
-        page.wait_for_selector(".mxeDialog", state="detached")
-        page.wait_for_timeout(300)
-        clean()
-        p.open_list()
-
     def update():
         page.get_by_label("Time of B").fill("0:32")
         page.get_by_label("Time of B").press("Enter")
         page.get_by_role("button", name="Update").click()
 
-    reopen()
+    p.reopen()
     p.open_loop("Loop 1")
     update()
     page.locator(".mxeLane-end .mxeMarker").focus()
     page.keyboard.press("ArrowRight")
-    page.wait_for_function("() => document.querySelector('.mxeMessage').textContent === 'Loop updated'")
+    p.say_is("Loop updated")
     equal("a move made while saving is kept, to be saved", (p.draft()[1], p.run("() => [editor.saved.end, editor.changed()]")), (32 * RATE + 44, [32 * RATE, True]))
     p.run("() => editor.undo()")
 
-    reopen()
+    p.reopen()
     p.open_loop("Loop 1")
     update()
     page.keyboard.press("Escape")
@@ -620,16 +840,38 @@ def check_slow_server(p):
     page.wait_for_function("() => !editor.busy")
     equal("leaving without waiting: the list shows what was saved", page.locator(".mxeActive .mxeTimes").inner_text(), "0:08.000 → 0:32.000")
 
-    reopen()
+    p.reopen()
     page.locator(".mxe-suggested .mxeTick").click()
     page.locator(".mxe-suggested .mxeOpen").click()
     equal("a loop does not open while another change is made", p.run("() => [editor.busy, editor.view]"), [True, "list"])
     page.wait_for_function("() => !editor.busy")
     equal("the change is made", (p.message(), page.locator(".mxe-suggested").count()), ("Loop 2 is now the one used", 0))
     p.run("() => window.restore()")
-    clean()
-    reopen()
+
+    p.reopen()
     p.open_loop("Loop 1")
+    update()
+    p.say_is("Loop updated")
+    # The connection is lost just after the loop is deleted.
+    p.run("""() => {
+      const send = window.fetch;
+      let deleted = false;
+      window.fetch = async (url, options) => {
+        const method = options && options.method || 'GET';
+        if (deleted && method === 'GET') { window.fetch = send; throw new TypeError('lost'); }
+        const answer = await send(url, options);
+        deleted = deleted || method === 'DELETE';
+        return answer;
+      };
+    }""")
+    errors = len(p.errors)
+    for message, end in (("The server does not answer.", 32), ("Loop restored", 40)):
+        page.get_by_role("button", name="Undo the edits").click()
+        page.locator(".mxeQuestion").get_by_role("button", name="Undo the edits").click()
+        p.say_is(message)
+        equal(f"connection lost after deleting: '{message}'", (p.draft()[1], p.run("() => MusicExtender.state().loop.end")), (end * RATE, end))
+    equal("told in the console too, once", len(p.errors) - errors, 1)
+    p.errors.pop()
 
 
 def check_copy_while_playing(p):
@@ -638,7 +880,7 @@ def check_copy_while_playing(p):
     page.get_by_role("button", name="Loop", exact=True).click()
     page.wait_for_function("() => editor.sound.player.playing")
     page.get_by_role("button", name="Save as a copy").click()
-    page.wait_for_function("() => document.querySelector('.mxeMessage').textContent.startsWith('Copy saved')")
+    p.say_is("Copy saved. You are now editing the copy.")
     page.get_by_role("button", name="Loop", exact=True).click()
     equal("the button still stops the sound", p.run("() => [editor.playing, editor.sound.player.playing]"), [None, False])
     clean()
@@ -647,6 +889,8 @@ def check_copy_while_playing(p):
 def check_files(p):
     print("- export and import")
     page = p.page
+    p.reopen()
+    p.open_loop("Loop 1")
     with page.expect_download() as download:
         page.get_by_role("button", name="Export").click()
     equal("the name of the file", download.value.suggested_filename, "Click 120 BPM.loops.json")
@@ -654,11 +898,16 @@ def check_files(p):
     equal("the document", (document["version"], document["sampleRate"], [(l["start"], l["end"]) for l in document["loops"]]),
           (1, RATE, [p.draft()]))
 
-    def choose(content):
-        with page.expect_file_chooser() as chooser:
-            page.get_by_role("button", name="Import").click()
-        chooser.value.set_files({"name": "x.json", "mimeType": "application/json", "buffer": content.encode()})
-        page.wait_for_timeout(250)
+    choose = p.choose_file
+    before = p.draft()
+    choose(json.dumps({"loops": [{"name": "Other", "start": RATE, "end": RATE * 10, "xfadeMs": 800}]}))
+    equal("everything is taken from the file", p.run("() => [editor.draft.start, editor.draft.name, editor.draft.xfadeMs]"), [RATE, "Other", 800])
+    page.locator(".mxeLane-start .mxeMarker").focus()
+    page.keyboard.press("Control+z")
+    equal("and undone at once", (p.draft(), p.run("() => [editor.draft.name, editor.draft.xfadeMs, editor.changed()]"), page.get_by_label("Name of the loop").input_value()),
+          (before, ["", 0, False], ""))
+    choose(json.dumps({"loops": [{"start": RATE, "end": RATE * 3 // 2}]}))
+    equal("a loop too short is refused", (p.message(), p.draft()), ("The loops of this file are shorter than one second: they would never be played.", before))
 
     choose(json.dumps({"version": 1, "sampleRate": 48000, "loops": [{"start": 48000 * 10, "end": 48000 * 20}]}))
     equal("another sample rate is converted", p.draft(), (10 * RATE, 20 * RATE))
@@ -678,7 +927,7 @@ def check_files(p):
     p.wait_ready()
     equal("from the list, it starts a new loop", (p.run("() => [editor.loop, editor.changed()]"), p.draft()[0]), ([None, True], document["loops"][0]["start"]))
     page.get_by_role("button", name="Save", exact=True).click()
-    page.wait_for_function("() => document.querySelector('.mxeMessage').textContent === 'Loop saved'")
+    p.say_is("Loop saved")
     equal("which can be saved", len(loops_of("CLICK")), 3)
     clean()
 
@@ -759,7 +1008,7 @@ def check_track_change(p):
     page.wait_for_timeout(300)
     equal("the editor stays on its track", (page.locator(".mxeTrack").inner_text(), p.draft()[1]), ("Click 120 BPM", 30 * RATE))
     page.get_by_role("button", name="Update").click()
-    page.wait_for_function("() => document.querySelector('.mxeMessage').textContent === 'Loop updated'")
+    p.say_is("Loop updated")
     equal("and saves on it", next(l for l in loops_of("CLICK") if l["IsDefault"])["End"], 30 * RATE)
     page.keyboard.press("Escape")
     page.keyboard.press("Escape")
@@ -781,7 +1030,7 @@ def check_other_tracks(p):
     page.get_by_role("button", name="100 ms later").first.click()
     equal("the outer buttons move by 100 ms", p.draft()[0] - start, p.run("() => editor.track.SampleRate") // 10)
     page.get_by_role("button", name="Save", exact=True).click()
-    page.wait_for_function("() => document.querySelector('.mxeMessage').textContent === 'Loop saved'")
+    p.say_is("Loop saved")
     equal("the new loop is used", p.run("() => MusicExtender.state().loop.id"), loops_of("NOTHING")[0]["Id"])
     clean()
     page.keyboard.press("Escape")
@@ -795,9 +1044,43 @@ def check_other_tracks(p):
     p.wait_ready()
     equal("ALAC is decoded by the server", p.run("() => [editor.sound.exact, editor.sound.buffer.length === editor.track.TotalSamples]"), [True, True])
     p.shot("suggestion")
+    box = page.get_by_label("Use when extending")
+    equal("the only loop to be playable is the one used, and the box tells it", (box.is_checked(), box.is_disabled(), p.run("() => editor.changed()")), (True, True, False))
+    page.get_by_role("button", name="Approve").click()
+    p.say_is("Loop approved")
+    equal("which is what happens", (page.locator(".mxeChip").inner_text()[:6], p.run("() => MusicExtender.state().loop.id === editor.loop.Id")), ("Active", True))
     page.keyboard.press("Escape")
     page.keyboard.press("Escape")
     page.wait_for_selector(".mxeDialog", state="detached")
+    clean()
+
+
+def check_late_answer(p):
+    print("- the first answer of the server comes after a change")
+    page = p.page
+    p.run("""() => {
+      const ask = ApiClient.getJSON;
+      const late = new Promise(done => { window.answer = done; });
+      ApiClient.getJSON = function (url) {
+        const result = ask.apply(this, arguments);
+        return /\\/Loops$/.test(url) ? result.then(value => late.then(() => value)) : result;
+      };
+      window.restoreAsk = () => { ApiClient.getJSON = ask; };
+    }""")
+    p.play("RESCALED")
+    equal("the loops are not known yet", p.run("() => MusicExtender.state().loop"), None)
+    p.open_list()
+    p.open_loop("Loop 1")
+    page.get_by_label("Time of B").fill("30")
+    page.get_by_role("button", name="Update").click()
+    p.say_is("Loop updated")
+    p.run("() => { window.answer(); window.restoreAsk(); }")
+    page.wait_for_timeout(200)
+    equal("the player keeps the new loop", p.run("() => MusicExtender.state().loop.end"), 30)
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    page.wait_for_selector(".mxeDialog", state="detached")
+    clean()
 
 
 def check_listener(browser):
@@ -805,7 +1088,16 @@ def check_listener(browser):
     p = Page(browser, "LISTENER")
     page = p.page
     p.play("CLICK")
-    p.open_list()
+    page.route("**/Assets/editor-wave.js*", lambda route: route.abort())
+    page.locator(".musicExtenderButton:visible").first.click()
+    page.locator(".musicExtenderCustomize").click()
+    page.get_by_text("The editor could not be loaded. Try again.").wait_for(timeout=5000)
+    p.shot("editor-failed")
+    page.unroute("**/Assets/editor-wave.js*")
+    p.errors.clear()
+    page.locator(".musicExtenderCustomize").click()
+    page.wait_for_selector(".mxeRow")
+    check("an editor that cannot be loaded is told in the menu, then opens at the next try", True)
     equal("no way to create", page.get_by_role("button", name="Create a loop").count(), 0)
     check("nor to choose", page.locator(".mxeTick").nth(1).is_disabled())
     p.open_loop("Loop 1")
@@ -827,6 +1119,12 @@ def check_listener(browser):
     page.wait_for_timeout(500)
     check("nothing goes on after leaving with a marker held", p.run("() => window.frames") - frames < 5)
     p.open_loop("Loop 1")
+    p.drag("start", 60)
+    p.run("() => editor.follow('start')")
+    page.keyboard.press("Escape")
+    p.open_loop("Loop 1")
+    p.run("() => { editor.centre.start += 3 * 44100; editor.refreshLanes(); }")
+    check("leaving during the return of a marker does not hide the button of the next one", page.locator(".mxeLane-start .mxeCentre").is_visible())
     names = [n.strip() for n in page.locator(".mxeFooter button").all_inner_texts()]
     check("but not save", len(names) == 1 and "Export" in names[0], names)
     page.keyboard.press("Escape")
@@ -875,6 +1173,57 @@ def check_phone(browser, name):
             touch.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": left, "y": y, "id": 1}, {"x": right + i * 10, "y": y, "id": 2}]})
         touch.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
         check("two fingers zoom", p.run("() => editor.span") < span * 0.7, p.run("() => editor.span") / span)
+
+        # Held sideways, the dialog has to scroll.
+        page.set_viewport_size({"width": 780, "height": 360})
+        page.wait_for_timeout(200)
+        p.run("() => document.querySelector('.mxeLane-start').scrollIntoView({ block: 'end' })")
+        button = page.locator(".mxeLane-start .mxeNudge button").first
+        box = button.bounding_box()
+        x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        start, scroll = p.draft()[0], p.run("() => document.querySelector('.mxeBody').scrollTop")
+        touch.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+        for i in range(1, 9):
+            touch.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": x, "y": y - i * 10}]})
+        touch.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        page.wait_for_timeout(400)
+        scrolled = p.run("() => document.querySelector('.mxeBody').scrollTop") - scroll
+        check("scrolling with a finger on a button does not press it", scrolled > 30 and p.draft()[0] == start, (scrolled, p.draft()[0] - start))
+        page.set_viewport_size({"width": 390, "height": 780})
+        page.wait_for_timeout(200)
+    later = page.locator(".mxeLane-start .mxeNudge button").nth(2)
+    start = p.draft()[0]
+    later.tap()
+    later.tap()
+    equal("each tap on it moves the marker once", p.draft()[0] - start, 2 * round(p.run("() => editor.track.SampleRate") / 1000))
+    if name == "chromium":
+        box = later.bounding_box()
+        start = p.draft()[0]
+        touch.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": box["x"] + 10, "y": box["y"] + 10}]})
+        page.wait_for_timeout(900)
+        touch.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        moved = p.draft()[0] - start
+        page.wait_for_timeout(300)
+        check("a finger that stays on it repeats the move, until it leaves", moved > 100 and p.draft()[0] - start == moved, moved)
+    page.get_by_label("Back to the list").tap()
+    page.get_by_role("button", name="Do not save").tap()
+    page.wait_for_selector(".mxeListing")
+    page.locator(".mxeHeader").get_by_label("Close").tap()
+    page.wait_for_selector(".mxeDialog", state="detached")
+
+    p.play("NOTHING")
+    page.goto(URL + "/web/#/queue")
+    page.wait_for_selector(".nowPlayingPage .musicExtenderButton", timeout=10000)
+    page.wait_for_timeout(800)
+    p.open_list()
+    page.wait_for_timeout(600)
+    create = page.get_by_role("button", name="Create a loop").bounding_box()
+    x, y = create["x"] + create["width"] / 2, create["y"] + create["height"] / 2
+    page.touchscreen.tap(x, y)
+    page.wait_for_timeout(120)
+    page.touchscreen.tap(x, y)
+    page.wait_for_timeout(600)
+    equal("a double tap on 'Create a loop' saves nothing", (p.run("() => editor.view"), loops_of("NOTHING")), ("edit", []))
     p.close()
 
 
@@ -890,8 +1239,9 @@ def main():
             else:
                 browser = playwright.firefox.launch(firefox_user_prefs={"media.autoplay.default": 0, "media.autoplay.blocking_policy": 0})
             print(browser.version)
-            steps = [check_list, check_moving, check_typing, check_view, check_listening, check_heard, check_saving, check_slow_server,
-                     check_copy_while_playing, check_files, check_closing, check_keyboard, check_track_change, check_other_tracks, check_jump, check_decoding]
+            steps = [check_list, check_moving, check_typing, check_layout, check_clicked_buttons, check_view, check_listening, check_heard,
+                     check_volume, check_saving, check_names, check_short_loop, check_double_clicks, check_slow_server, check_copy_while_playing,
+                     check_files, check_closing, check_keyboard, check_track_change, check_other_tracks, check_late_answer, check_jump, check_decoding]
             try:
                 p = Page(browser, "EDITOR")
                 for step in steps:
