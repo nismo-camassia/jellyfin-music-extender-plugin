@@ -22,6 +22,8 @@ Loop points are read from the file's tags (`LOOPSTART`/`LOOPLENGTH`, or a `LOOPS
 
 The plugin can't create loops for now, however the project holds the `pymusiclooper` program (generously [provided by arkrow](https://github.com/arkrow/PyMusicLooper)) to detect loops. The `tools/pymusiclooper/detect_library.py` can help you generate a first index of loops of any files you want, that can be added to your jellyfin media folder.
 
+To index a whole library, use the [scanner](scanner/README.md): a container image that finds the loops and the beats of each track, and writes them in `.loops.json` files next to the music.
+
 # Development
 
 ## Requirements

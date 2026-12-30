@@ -14,6 +14,7 @@ This document describes how Music Extender represents the loop points of a track
 | `source` | `"auto"` or `"manual"` | no | How the loop was created. Defaults to `"manual"`. Automatic detection never replaces a `manual` loop. |
 | `score` | decimal | no | Confidence score, for `auto` loops only. |
 | `default` | boolean | no | Loop used when the user does not pick one. At most one per track. If none is marked, the first loop is used. |
+| `status` | `"accepted"`, `"suggested"` or `"rejected"` | no | Defaults to `"accepted"`. **Only accepted loops can be played or be the default.** `suggested`: found by a tool that is not sure of it, waiting for somebody to validate it. `rejected`: a person dismissed it. |
 
 **Positions are expressed at the sample rate of the file as it is decoded**, e.g. 48,000 Hz for an Opus file, whatever the source.
 
@@ -34,6 +35,14 @@ The same document is used for the `LOOPS` tag and for the sidecar file:
 
 - `version`: format version, `1`. A document with an unknown higher version is ignored.
 - `sampleRate` (optional): the sample rate the positions were computed for. **If it differs from the file's** (e.g. a file converted from 44.1 kHz to 48 kHz), positions are **rescaled** proportionally and a warning is reported.
+- `generator` (optional, informative): the tool that wrote the document, `{ "name": "music-extender-scanner", "version": "0.1.0" }`.
+- `beats` (optional, sidecar file only): the beats of the track, drawn by the loop editor. A document can have beats and no loop.
+
+```json
+"beats": { "tempo": 128.02, "positions": [1024, 21691, 42358, 63025], "downbeats": [0] }
+```
+
+`positions` are in samples, in increasing order, at the `sampleRate` of the document like the loops. `downbeats` (optional) are the first beats of the bars, as indexes in `positions` starting from 0. `tempo` is in beats per minute.
 
 ## Where loops are read from
 

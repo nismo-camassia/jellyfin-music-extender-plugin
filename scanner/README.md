@@ -54,12 +54,12 @@ The scan can be stopped at any time (Ctrl+C, `docker stop`): the next run goes o
 2. **Suggested**: any other candidate with a score of at least 0.85. The editor shows them, and nothing is played until somebody accepts one.
 3. A candidate whose start and end are both less than 2 s away from a loop already chosen is dropped, so that the 5 places offer different choices. The consistency test comes before that, on the raw candidates.
 
-The third condition of the first rule was added after looking at real results: *Dark Caverns* loops over 108.00 s, but candidates of 105.00, 105.19 and 113.99 s also score above 0.95.
+The third condition of the first rule is stricter than the rule of v1 (issue #2), and was added after looking at real results: *Dark Caverns* loops over 108.00 s, but candidates of 105.00, 105.19 and 113.99 s also score above 0.95.
 
 ## What is never changed
 
-- **Loops made, changed or rejected by a person** (`source` other than `auto`, or `status: rejected`), with all their fields. If one of them is the default, it stays the default. A candidate similar to a manual loop is not offered.
-- **Loops of the tags**: a new `.loops.json` file hides the tags, so the manual loops they hold, `LOOPSTART`/`LOOPLENGTH` included, are copied into it first.
+- **Loops made, changed or rejected by a person** (`source` other than `auto`, or `status: rejected`), with all their fields. Only an `id` that the plugin cannot use (missing, invalid or used twice) is replaced, by the one the plugin was already giving. If one of them is the default, it stays the default. A candidate similar to a manual loop is not offered.
+- **Loops of the tags**: a new `.loops.json` file hides the tags, so the manual loops they hold, `LOOPSTART`/`LOOPLENGTH` included, are copied into it first. From then on, change them in the `.loops.json` file: the tags are not looked at any more. When no loop is detected, the file only holds the beats, hides nothing, and the tags are not copied.
 - **A file that cannot be understood** (invalid JSON, newer version): it is left as it is and reported as `unreadable-loops`.
 - **`LOOPSTART`/`LOOPLENGTH` tags written by another tool**, even with the `tags` output.
 - **The audio**: sidecar files do not touch it. With `tags`, a copy is tagged, its audio packets are compared with the original's, then it replaces the original. Title, cover and other tags stay. WAV files only get sidecar files.
@@ -70,7 +70,7 @@ Files are written under a temporary name then renamed, so a crash never leaves h
 
 The `/state` folder holds `scanner.db` (what was scanned, with which settings) and `report.tsv`, one line per track: outcome, score, position and length of the best candidate, spread of the three best lengths, tempo, duration, error message.
 
-A track is scanned again if the file or a setting of the detection changed, or if its `.loops.json` file was deleted. A failure is tried 3 times, once per run. The exit code is not zero only if the scan itself could not run (music folder missing or read-only, another scan running, interruption). Failed tracks are counted in the summary.
+A track is scanned again if the file or a setting of the detection changed, or if its `.loops.json` file was deleted. A track that cannot be analyzed is tried 3 times, once per run, then left alone until it changes or `MX_FORCE` is used. A folder without write permission, a full disk or a broken link is tried at every run. A track that changes during its analysis, for example because it is still being copied, is reported as failed and scanned at the next run. The exit code is not zero only if the scan itself could not run (music folder missing or read-only, another scan running, interruption). Failed tracks are counted in the summary of the run that tried them, and stay in the report.
 
 ## Speed and memory
 
@@ -83,7 +83,7 @@ Measured on 14 tracks (37 minutes of FLAC, ALAC, AAC and MP3), in Docker Desktop
 | 3 × 3 | 1.9 min | 19 × |
 | 4 × 2 | 2.7 min | 14 × |
 
-Count about 5 minutes per 100 minutes... of audio per 23 of real time: a library of 750 tracks and 38 hours takes **about 2 hours** on that machine. A small NAS processor is several times slower: start with one album to get an idea.
+At that speed, a library of 750 tracks and 38 hours takes **about 2 hours** on that machine (computed, not measured). A small NAS processor is several times slower: start with one album to get an idea.
 
 Memory is the real limit: each process keeps about 750 MB (libraries and model), plus **5.1 MB per second of audio** during the analysis, i.e. 1.7 GB for a track of 3 minutes and 3.4 GB for 8.5 minutes. The scanner delays a long track until enough memory is free, whatever the number of jobs. With less than 4 GB available, very long tracks may fail (`probably out of memory`) without stopping the scan.
 
@@ -111,6 +111,7 @@ On these tracks, the length of a confident loop is then a whole number of beats,
 
 - **The seam is not always exact to the sample.** PyMusicLooper moves A and B separately to a nearby zero crossing. Among 15 accepted loops, 10 are within 0.4 ms of a perfect repetition, and 5 are 3 to 5 ms off, which a cross-correlation measures easily. Moving B by that amount would fix it.
 - **Exact fractions of a loop are only suggested**: *インダストリエ* repeats over 173.02 s, and its loops of 86.51 s, just as good, are not accepted.
+- Links to folders are not followed; links to files are.
 - The grid is unreliable on tracks without a clear pulse, or whose meter is ambiguous (*Dark Caverns*: the tracker changes between two readings of the rhythm).
 - Positions are samples of ffmpeg's decoding, like in Jellyfin. For MP3 and AAC files without gapless information, browsers may count differently (#9).
 
