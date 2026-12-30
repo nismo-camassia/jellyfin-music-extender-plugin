@@ -98,7 +98,7 @@ Measured on 14 tracks (37 minutes of FLAC, ALAC, AAC and MP3), in Docker Desktop
 | 3 × 3 | 1.9 min | 19 × |
 | 4 × 2 | 2.7 min | 14 × |
 
-At that speed, a library of 750 tracks and 38 hours takes **about 2 hours** on that machine (computed, not measured). A small NAS processor is several times slower: start with one album to get an idea.
+A real library is slower than this small set: 754 tracks, 38 hours of music, took **2 h 35** on the same machine with the automatic choice, i.e. 15 × real time, or 25 s per track. Once it is scanned, a run without new tracks takes a few seconds. A small NAS processor is several times slower: start with one album to get an idea.
 
 Memory is the real limit: each process keeps about 750 MB (libraries and model), plus **5.1 MB per second of audio** during the analysis, i.e. 1.7 GB for a track of 3 minutes and 3.4 GB for 8.5 minutes. These values are for 44.1 and 48 kHz: a track at 96 kHz needs twice as much per second. The scanner delays a long track until enough memory is free, whatever the number of jobs. With less than 4 GB available, very long tracks may fail (`probably out of memory`) without stopping the scan.
 
