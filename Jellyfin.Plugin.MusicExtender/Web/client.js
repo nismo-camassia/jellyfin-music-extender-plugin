@@ -11,6 +11,8 @@
  * server (ApiClient.reportPlayback*), because the element often plays a blob: URL (hls.js, or a
  * file downloaded beforehand) that does not contain it; the /Audio/{id}/ URL is used when present.
  *
+ * "Customize…" in the menu opens the loop editor (issue #8), whose files are only loaded then.
+ *
  * The interface follows the display language of Jellyfin (<html lang>), in English or French.
  */
 (function () {
@@ -19,6 +21,11 @@
     if (window.MusicExtender) {
         return;
     }
+
+    // e.g. https://server/MusicExtender/client.js?v=<version>. Only known while the script runs for the first time.
+    var SCRIPT_URL = document.currentScript ? document.currentScript.src : '';
+    var EDITOR_STYLE = 'editor.css';
+    var EDITOR_SCRIPTS = ['editor-core.js', 'editor-audio.js', 'editor-wave.js', 'editor-strings.js', 'editor.js'];
 
     var STORAGE_KEY = 'musicExtender.targetMinutes';
     var CHOICES = [5, 10, 15, 20, 30, 60];
@@ -40,7 +47,8 @@
             noTrack: 'Aucune piste en cours',
             loop: function (a, b) { return 'Boucle ' + a + ' → ' + b; },
             total: function (d) { return 'Durée prévue ≈ ' + d; },
-            longEnough: 'La piste dure déjà assez longtemps'
+            longEnough: 'La piste dure déjà assez longtemps',
+            customize: 'Personnaliser…'
         },
         en: {
             button: 'Extend track',
@@ -53,14 +61,19 @@
             noTrack: 'Nothing playing',
             loop: function (a, b) { return 'Loop ' + a + ' → ' + b; },
             total: function (d) { return 'Planned length ≈ ' + d; },
-            longEnough: 'The track is already long enough'
+            longEnough: 'The track is already long enough',
+            customize: 'Customize…'
         }
     };
 
-    /** Strings in the display language of Jellyfin, which sets <html lang> and may change it at any time. */
+    /** The display language of Jellyfin, which sets <html lang> and may change it at any time. */
+    function language() {
+        var lang = (document.documentElement.getAttribute('lang') || navigator.language || 'en').toLowerCase().split('-')[0];
+        return STRINGS[lang] ? lang : 'en';
+    }
+
     function T() {
-        var lang = document.documentElement.getAttribute('lang') || navigator.language || 'en';
-        return STRINGS[lang.toLowerCase().split('-')[0]] || STRINGS.en;
+        return STRINGS[language()];
     }
 
     // ---------------------------------------------------------------- state
@@ -148,6 +161,23 @@
         });
     }
 
+    /** The loop to play among those of a track, or null. */
+    function chooseLoop(track) {
+        // Suggested and rejected loops are only for the editor.
+        var loops = ((track && track.Loops) || []).filter(function (l) { return l.Status === 'accepted'; });
+        var loop = loops.filter(function (l) { return l.IsDefault; })[0] || loops[0];
+        if (!loop || loop.EndSeconds - loop.StartSeconds < MIN_LOOP_SECONDS) {
+            return null;
+        }
+
+        return {
+            id: loop.Id,
+            start: loop.StartSeconds,
+            end: loop.EndSeconds,
+            duration: track.SampleRate > 0 ? track.TotalSamples / track.SampleRate : 0
+        };
+    }
+
     function fetchLoop(itemId) {
         if (loopCache.has(itemId)) {
             return loopCache.get(itemId);
@@ -159,21 +189,7 @@
         }
 
         var promise = client.getJSON(client.getUrl('MusicExtender/Items/' + itemId + '/Loops'))
-            .then(function (track) {
-                // Suggested and rejected loops are only for the editor.
-                var loops = ((track && track.Loops) || []).filter(function (l) { return l.Status === 'accepted'; });
-                var loop = loops.filter(function (l) { return l.IsDefault; })[0] || loops[0];
-                if (!loop || loop.EndSeconds - loop.StartSeconds < MIN_LOOP_SECONDS) {
-                    return null;
-                }
-
-                return {
-                    id: loop.Id,
-                    start: loop.StartSeconds,
-                    end: loop.EndSeconds,
-                    duration: track.SampleRate > 0 ? track.TotalSamples / track.SampleRate : 0
-                };
-            })
+            .then(chooseLoop)
             .catch(function (e) {
                 console.warn('[MusicExtender] could not get the loops of ' + itemId, e);
                 loopCache.delete(itemId); // try again next time
@@ -228,6 +244,18 @@
             updateButton();
             renderMenuStatus();
         });
+    }
+
+    /** Uses the loops of a track that the editor just read or changed. The listening time goes on. */
+    function updateLoops(itemId, track) {
+        var loop = chooseLoop(track);
+        loopCache.set(itemId, Promise.resolve(loop));
+        if (current.itemId === itemId) {
+            clearTimer(); // the next timeupdate schedules the jump again
+            current.loop = loop;
+            current.loaded = true;
+            updateButton();
+        }
     }
 
     /** Whether reaching the loop end now should jump back to the loop start. */
@@ -363,6 +391,64 @@
     document.addEventListener('emptied', onSourceChange, true);
     document.addEventListener('loadstart', onSourceChange, true);
 
+    // ---------------------------------------------------------------- loop editor
+
+    var editorFiles = null; // Promise, once asked for
+    var editor = null;
+
+    function loadFile(name) {
+        return new Promise(function (resolve, reject) {
+            var url = SCRIPT_URL.replace(/client\.js(?=\?|$)/, 'Assets/' + name);
+            var isStyle = /\.css$/.test(name);
+            var el = document.createElement(isStyle ? 'link' : 'script');
+            if (isStyle) {
+                el.rel = 'stylesheet';
+                el.href = url;
+            } else {
+                el.async = false; // run in the order they are added
+                el.src = url;
+            }
+
+            el.onload = resolve;
+            el.onerror = function () {
+                el.remove();
+                reject(new Error('could not load ' + url));
+            };
+            document.head.appendChild(el);
+        });
+    }
+
+    function openEditor(opener) {
+        var client = api();
+        var itemId = current.itemId;
+        if (!client || !itemId || editor) {
+            return;
+        }
+
+        if (!editorFiles) {
+            editorFiles = Promise.all([EDITOR_STYLE].concat(EDITOR_SCRIPTS).map(loadFile));
+        }
+
+        editorFiles.then(function () {
+            if (editor) {
+                return;
+            }
+
+            opener.focus(); // the editor gives the focus back when it closes
+            editor = window.MusicExtenderEditor.open({
+                client: client,
+                itemId: itemId,
+                language: language(),
+                media: function () { return current.audio; },
+                onTrack: updateLoops,
+                onClose: function () { editor = null; }
+            });
+        }).catch(function (e) {
+            console.warn('[MusicExtender] could not open the loop editor', e);
+            editorFiles = null; // try again next time
+        });
+    }
+
     // ---------------------------------------------------------------- user interface
 
     var style = document.createElement('style');
@@ -375,7 +461,7 @@
         '  background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }',
         '.musicExtenderMenu button:hover, .musicExtenderMenu button:focus-visible { background: rgba(128,128,128,.2); outline: none; }',
         '.musicExtenderMenu .material-icons { width: 1em; font-size: 1.2em; }',
-        '.musicExtenderStatus { margin: .4em 1em .2em; padding-top: .5em; border-top: 1px solid rgba(128,128,128,.3);',
+        '.musicExtenderStatus { margin: .4em 1em .4em; padding-top: .5em; border-top: 1px solid rgba(128,128,128,.3);',
         '  font-size: .9em; opacity: .75; line-height: 1.5; }'
     ].join('\n');
     document.head.appendChild(style);
@@ -518,6 +604,21 @@
         menu.appendChild(status);
         renderMenuStatus();
 
+        if (current.itemId) {
+            var customize = document.createElement('button');
+            customize.type = 'button';
+            customize.className = 'musicExtenderCustomize';
+            customize.setAttribute('role', 'menuitem');
+            customize.innerHTML = '<span class="material-icons tune" aria-hidden="true"></span><span></span>';
+            customize.lastChild.textContent = T().customize;
+            customize.addEventListener('click', function (e) {
+                e.stopPropagation();
+                closeMenu();
+                openEditor(anchor);
+            });
+            menu.appendChild(customize);
+        }
+
         document.body.appendChild(menu);
 
         // Above the button, kept inside the window.
@@ -581,9 +682,18 @@
         e.stopPropagation();
     }
 
-    /** Adds the button next to every "Repeat" button of the now playing bar that does not have it yet. */
+    /**
+     * Adds the button next to every "Repeat" button of the now playing bar that does not have it yet, and to the full
+     * screen player: on a phone, Jellyfin hides all but two buttons of the bar.
+     */
     function addButtons() {
         var added = false;
+        document.querySelectorAll('.nowPlayingPage .btnToggleContextMenu').forEach(function (more) {
+            if (!more.parentNode.querySelector('.musicExtenderButton')) {
+                more.parentNode.insertBefore(createButton(), more);
+                added = true;
+            }
+        });
         document.querySelectorAll('.nowPlayingBar .toggleRepeatButton').forEach(function (repeat) {
             var next = repeat.nextElementSibling;
             if (next && next.classList.contains('musicExtenderButton')) {

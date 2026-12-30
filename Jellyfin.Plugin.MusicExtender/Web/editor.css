@@ -1,0 +1,427 @@
+/*
+ * Music Extender: the style of the loop editor (issue #8).
+ * Colours come from the theme of Jellyfin, with those of its dark theme when it does not define them.
+ */
+.musicExtenderEditor {
+    --mxe-accent: var(--jf-palette-primary-main, #00a4dc);
+    --mxe-on-accent: var(--jf-palette-primary-contrastText, rgba(0, 0, 0, .87));
+    --mxe-text: var(--jf-palette-text-primary, #fff);
+    --mxe-muted: var(--jf-palette-text-secondary, rgba(255, 255, 255, .7));
+    --mxe-panel: var(--jf-palette-background-paper, #202020);
+    --mxe-line: var(--jf-palette-divider, rgba(255, 255, 255, .12));
+    --mxe-hover: var(--jf-palette-action-hover, rgba(255, 255, 255, .08));
+    --mxe-playhead: var(--jf-palette-warning-main, #ffa726);
+    --mxe-error: var(--jf-palette-Alert-errorColor, #ecbaba);
+    color: var(--mxe-text);
+}
+
+.musicExtenderEditor [hidden] { display: none !important; }
+
+/* ---------------------------------------------------------------- frame */
+
+.mxeDialog {
+    width: min(82em, calc(100vw - 3em));
+    max-height: calc(100vh - 2.5em);
+    max-height: calc(100dvh - 2.5em);
+    display: flex;
+    flex-direction: column;
+    border-radius: .4em;
+    outline: none;
+    background-image: none;
+}
+
+.mxeDialog.mxeListing { width: min(62em, calc(100vw - 3em)); }
+.mxeDialog.mxeEditing { height: 54em; }
+
+.mxeHeader {
+    gap: .3em;
+    padding: .7em .8em !important;
+    border-bottom: 1px solid var(--mxe-line);
+}
+
+.mxeHeader > button { flex-shrink: 0; margin: 0; }
+.mxeTitles { flex: 1 1 auto; min-width: 0; padding: 0 .5em; }
+.mxeTitles h3 { margin: 0 !important; font-size: 1.25em; }
+.mxeTrack { margin-top: .15em; font-size: .9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.mxeBody { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 1em 1.3em; }
+
+.mxeFooter {
+    display: flex;
+    align-items: center;
+    gap: .6em;
+    min-height: 2.8em;
+    padding: .7em 1.3em;
+    border-top: 1px solid var(--mxe-line);
+    background: var(--mxe-panel);
+}
+
+.mxeMessage { flex: 1 1 0; min-width: 0; font-size: .92em; color: var(--mxe-muted); }
+.mxeError { color: var(--mxe-error) !important; }
+
+/* ---------------------------------------------------------------- buttons */
+
+.mxeButton {
+    margin: 0 !important;
+    padding: .62em 1em !important;
+    gap: .5em;
+    line-height: 1.2;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.mxeButton .material-icons { font-size: 1.35em; }
+.mxeButton:disabled { opacity: .4; cursor: default; }
+.mxeButton.raised { color: var(--mxe-text); }
+.mxeButton.button-submit { color: var(--mxe-on-accent); }
+.mxeButton.button-delete { color: var(--jf-palette-error-contrastText, #fff); }
+
+/* The themes give a focused button the look of the main action, even after a click: keep each its own. */
+.mxeButton.raised:focus:not(.button-submit):not(.button-delete) { background: var(--jf-palette-Button-inheritContainedBg, #424242); }
+.mxeButton.raised:hover:not(:disabled):not(.button-submit):not(.button-delete) { background: var(--jf-palette-Button-inheritContainedHoverBg, #616161); }
+
+.mxeFlat { background: transparent; color: var(--mxe-muted); padding: .62em .75em !important; }
+.mxeFlat:hover:not(:disabled) { background: var(--mxe-hover); color: var(--mxe-text); }
+.mxeFlat.mxeOn { color: var(--mxe-accent); background: rgba(0, 164, 220, .16); background: color-mix(in srgb, var(--mxe-accent) 16%, transparent); }
+.mxeOn:not(.mxeFlat) { box-shadow: 0 0 0 2px var(--mxe-playhead); }
+
+.musicExtenderEditor button:focus-visible,
+.musicExtenderEditor input:focus-visible,
+.mxeMarker:focus-visible .mxeFlag,
+.mxeUse input:focus-visible {
+    outline: 2px solid var(--mxe-text) !important;
+    outline-offset: 2px;
+}
+
+.mxeMagnetIcon svg { display: block; width: 1.25em; height: 1.25em; fill: currentColor; }
+.mxeSpin { animation: mxeSpin 1s linear infinite; }
+@keyframes mxeSpin { to { transform: rotate(360deg); } }
+
+.mxeBusy .mxeBody, .mxeBusy .mxeFooter { cursor: progress; }
+
+/* ---------------------------------------------------------------- view 1: the loops */
+
+.mxeGroup + .mxeGroup { margin-top: 1.6em; }
+.mxeGroup h4 { margin: 0 .3em; font-size: 1.05em; }
+.mxeGroup > p { margin: .15em .3em .6em; font-size: .9em; }
+
+.mxeRow {
+    display: grid;
+    grid-template-columns: auto minmax(17em, 1fr) minmax(8em, 1.4fr) 3.4em auto 1.5em;
+    align-items: center;
+    gap: .8em;
+    position: relative;
+    padding: .35em .5em;
+    border-radius: .3em;
+}
+
+.mxeRow:hover { background: var(--mxe-hover); }
+.mxeRow.mxeActive { background: rgba(0, 164, 220, .12); background: color-mix(in srgb, var(--mxe-accent) 12%, transparent); }
+.mxeRow > .paper-icon-button-light { margin: 0; z-index: 1; }
+.mxeTick { color: var(--mxe-muted); }
+.mxeTicked { color: var(--mxe-accent); }
+.mxeTick:disabled { opacity: .3; }
+
+.mxeOpen {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: .1em 1em;
+    padding: .55em 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+/* The whole row opens the loop. */
+.mxeOpen::after { content: ""; position: absolute; inset: 0; border-radius: .3em; }
+.mxeOpen:focus-visible { outline: none !important; }
+.mxeOpen:focus-visible::after { outline: 2px solid var(--mxe-text); outline-offset: -2px; }
+.mxeName { grid-column: 1 / 3; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mxeTimes, .mxeLength { font-size: .9em; font-variant-numeric: tabular-nums; }
+
+.mxeStrip { position: relative; height: .9em; border-radius: .2em; background: var(--mxe-hover); overflow: hidden; }
+.mxePart { position: absolute; top: 0; bottom: 0; border-radius: .2em; background: var(--mxe-accent); }
+.mxe-suggested .mxePart { background: repeating-linear-gradient(120deg, var(--mxe-accent) 0 4px, transparent 4px 8px); }
+.mxe-rejected .mxePart { background: var(--mxe-muted); opacity: .4; }
+.mxe-rejected .mxeName, .mxe-rejected .mxeTimes, .mxe-rejected .mxeLength { opacity: .6; }
+.mxe-rejected .mxeName { text-decoration: line-through; }
+.mxeStrip .mxePlayhead { top: 0; bottom: 0; }
+
+.mxeScore { font-size: .9em; text-align: right; font-variant-numeric: tabular-nums; z-index: 1; }
+.mxeChevron { color: var(--mxe-muted); font-size: 1.5em !important; pointer-events: none; }
+
+.mxeEmpty { padding: 2.5em 1em; text-align: center; }
+.mxeEmpty > .material-icons { font-size: 3em; opacity: .35; }
+.mxeEmpty h4 { margin: .5em 0 .3em; font-size: 1.15em; }
+.mxeEmpty p { margin: 0 0 1em; }
+
+/* ---------------------------------------------------------------- view 2: the editor */
+
+.mxeEditing .mxeBody { display: flex; flex-direction: column; gap: .9em; }
+
+.mxeNameLine { display: flex; align-items: center; gap: .6em; }
+/* The field is as wide as its text, which the box holds a hidden copy of. */
+.mxeNameBox { display: inline-grid; min-width: 0; margin: -.2em 0 -.2em -.4em; font-size: 1.25em; font-weight: 600; }
+.mxeNameBox::after { content: attr(data-text) " "; visibility: hidden; overflow: hidden; white-space: pre; }
+.mxeNameBox::after, .mxeNameInput { grid-area: 1 / 1; min-width: 4em; padding: .2em .4em; border: 1px solid transparent; }
+.mxeNameInput {
+    width: 100%;
+    box-sizing: border-box;
+    border-radius: .25em;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-overflow: ellipsis;
+}
+
+.mxeNameInput::placeholder { color: inherit; opacity: 1; }
+.mxeNameInput:not(:read-only):hover { border-color: var(--mxe-line); }
+.mxeNameInput:not(:read-only):focus { border-color: var(--mxe-accent); outline: none !important; }
+.mxeNameInput:focus::placeholder { opacity: .5; }
+
+.mxeChip {
+    flex-shrink: 0;
+    padding: .2em .65em;
+    border-radius: 1em;
+    font-size: .82em;
+    font-weight: 600;
+    background: var(--mxe-hover);
+    color: var(--mxe-muted);
+}
+
+.mxeChip.mxe-accepted { background: rgba(0, 164, 220, .16); background: color-mix(in srgb, var(--mxe-accent) 16%, transparent); color: var(--mxe-accent); }
+.mxeChip.mxe-suggested { background: rgba(255, 167, 38, .16); background: color-mix(in srgb, var(--mxe-playhead) 18%, transparent); color: var(--mxe-playhead); }
+
+/* Whole track */
+.mxeOverview { position: relative; flex-shrink: 0; height: 3.4em; border-radius: .25em; background: var(--mxe-panel); cursor: pointer; touch-action: pan-y; }
+.mxeOverview canvas, .mxeLaneView canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.mxeHandle {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: -.75em;
+    width: 1.5em;
+    cursor: ew-resize;
+    touch-action: none;
+    font-size: .8em;
+    font-weight: 700;
+    line-height: 1.5em;
+    text-align: center;
+    color: var(--jf-palette-background-default, #101010);
+    isolation: isolate;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.mxeHandle::before, .mxeHandle::after { content: ""; position: absolute; z-index: -1; top: 0; background: var(--mxe-text); }
+.mxeHandle::before { bottom: 0; left: calc(50% - 1px); width: 2px; }
+.mxeHandle::after { left: 0; width: 100%; height: 1.5em; border-radius: 0 0 .25em .25em; }
+
+.mxePlayhead { position: absolute; top: 0; bottom: 0; left: 0; width: 2px; margin-left: -1px; background: var(--mxe-playhead); pointer-events: none; }
+
+/* Tools */
+.mxeTools { display: flex; flex-wrap: wrap; align-items: center; gap: .6em 1.2em; flex-shrink: 0; }
+.mxeTransport { display: flex; gap: .6em; }
+.mxeInfo { display: flex; align-items: baseline; gap: .55em; font-variant-numeric: tabular-nums; }
+.mxeInfo strong { font-size: 1.1em; }
+.mxeToggles { display: flex; align-items: center; gap: .3em; margin-left: auto; }
+.mxeZoomTools { display: flex; align-items: center; padding-left: 1em; border-left: 1px solid var(--mxe-line); }
+.mxeTools .paper-icon-button-light { margin: 0; }
+.mxeZoom {
+    min-width: 4.6em;
+    padding: .5em 0;
+    border: 0;
+    border-radius: .25em;
+    background: none;
+    color: var(--mxe-muted);
+    font: inherit;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    cursor: pointer;
+}
+
+.mxeZoom:hover { background: var(--mxe-hover); color: var(--mxe-text); }
+
+/* Lanes */
+.mxeLanes { flex: 1 1 auto; display: flex; flex-direction: column; gap: .9em; min-height: 24em; }
+.mxeLane {
+    flex: 1 1 0;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 12.5em minmax(0, 1fr);
+    border-radius: .3em;
+    background: var(--mxe-panel);
+    box-shadow: inset 3px 0 0 transparent;
+    overflow: hidden;
+}
+
+.mxeActiveLane { box-shadow: inset 3px 0 0 var(--mxe-accent); }
+.mxeLaneHead { display: flex; flex-direction: column; justify-content: center; gap: .45em; padding: .7em .9em .7em 1.1em; }
+.mxeLaneTitle { display: flex; align-items: center; gap: .55em; font-weight: 600; }
+.mxeFlag {
+    display: inline-block;
+    min-width: 1.6em;
+    border-radius: .25em;
+    background: var(--mxe-text);
+    color: var(--jf-palette-background-default, #101010);
+    font-size: .9em;
+    font-weight: 700;
+    line-height: 1.6em;
+    text-align: center;
+}
+
+.mxeTime {
+    width: 100%;
+    padding: .3em .4em !important;
+    border: 1px solid var(--mxe-line);
+    border-radius: .25em;
+    background: var(--jf-palette-background-default, #101010);
+    color: inherit;
+    font-size: 1.25em !important;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+}
+
+.mxeTime:focus { border-color: var(--mxe-accent); }
+.mxeTime[aria-invalid="true"] { border-color: var(--jf-palette-error-main, #c62828); }
+.mxeDetail { min-height: 1.3em; font-size: .82em; line-height: 1.3; text-align: center; font-variant-numeric: tabular-nums; user-select: text; -webkit-user-select: text; }
+.mxeNudge { display: flex; justify-content: space-between; }
+.mxeNudge .paper-icon-button-light { margin: 0; padding: .35em; touch-action: manipulation; }
+
+.mxeLaneView {
+    position: relative;
+    min-height: 8em;
+    overflow: hidden;
+    border-left: 1px solid var(--mxe-line);
+    cursor: pointer;
+    touch-action: pan-y;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.mxeLaneView.mxePanning { cursor: grabbing; }
+.mxeLaneView.mxeDragging { cursor: ew-resize; }
+
+.mxeMarker { position: absolute; z-index: 1; top: 0; bottom: 18px; left: -14px; width: 28px; outline: none; cursor: ew-resize; touch-action: none; }
+.mxeMarker::before { content: ""; position: absolute; top: 0; bottom: 0; left: 13px; width: 2px; background: var(--mxe-text); }
+.mxeMarker .mxeFlag { position: absolute; top: 0; left: 50%; min-width: 24px; line-height: 24px; font-size: 14px; border-radius: 0 0 5px 5px; transform: translateX(-50%); }
+.mxeMarker:hover .mxeFlag, .mxeDragging .mxeMarker .mxeFlag, .mxeMarker:hover::before, .mxeDragging .mxeMarker::before { background: var(--mxe-accent); }
+.mxeHidden { visibility: hidden; }
+
+.mxeCentre { position: absolute !important; z-index: 2; top: 22px; right: 6px; margin: 0 !important; background: var(--mxe-panel) !important; }
+
+.mxeNotice, .mxeHint { flex-shrink: 0; font-size: .85em; line-height: 1.5; text-align: center; color: var(--mxe-muted); }
+.mxeNotice .mxeButton { margin-left: 1em !important; }
+.mxeLoadingSound .mxeLaneView::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(50% - 1px);
+    height: 2px;
+    background: linear-gradient(90deg, transparent, var(--mxe-accent), transparent);
+    background-size: 40% 100%;
+    background-repeat: no-repeat;
+    animation: mxeLoading 1.4s ease-in-out infinite;
+}
+
+@keyframes mxeLoading { from { background-position: -70% 0; } to { background-position: 170% 0; } }
+
+.mxeActions, .mxeSave { display: flex; align-items: center; gap: .3em; }
+.mxeSave { gap: .8em; }
+.mxeEditing .mxeFooter { padding-left: .7em; }
+.mxeUse { display: flex; align-items: center; gap: .5em; cursor: pointer; white-space: nowrap; }
+.mxeUse input {
+    appearance: none;
+    -webkit-appearance: none;
+    display: grid;
+    place-content: center;
+    width: 1.25em;
+    height: 1.25em;
+    margin: 0;
+    border: 2px solid var(--mxe-muted);
+    border-radius: .2em;
+    background: transparent;
+    cursor: inherit;
+}
+
+.mxeUse input:checked { border-color: var(--mxe-accent); background: var(--mxe-accent); }
+.mxeUse input:checked::before { content: ""; width: .3em; height: .6em; margin-top: -.12em; border: solid var(--mxe-on-accent); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.mxeFile { display: none; }
+
+/* Questions */
+.mxeQuestion { position: absolute; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; padding: 1em; background: rgba(0, 0, 0, .6); }
+.mxeQuestionBox { width: min(30em, 100%); max-height: 100%; overflow-y: auto; box-sizing: border-box; padding: 1.4em; border-radius: .4em; background: var(--mxe-panel); box-shadow: 0 .5em 2em rgba(0, 0, 0, .5); }
+.mxeQuestionBox h3 { margin: 0 0 .5em; font-size: 1.15em; }
+.mxeQuestionBox p { margin: 0 0 1.4em; color: var(--mxe-muted); }
+.mxeAnswers { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .7em; }
+.mxeAnswersList { flex-direction: column; align-items: stretch; }
+.mxeAnswersList .mxeButton { justify-content: center; white-space: pre-wrap; font-variant-numeric: tabular-nums; }
+
+/* ---------------------------------------------------------------- smaller windows */
+
+@media (min-width: 40em) and (max-width: 70em) {
+    .mxeActions .mxeLabel { display: none; }
+}
+
+@media (max-width: 54em), (max-height: 34em) {
+    .mxeDialog, .mxeDialog.mxeListing, .mxeDialog.mxeEditing {
+        width: 100vw;
+        height: 100vh;
+        height: 100dvh;
+        max-height: none;
+        border-radius: 0;
+    }
+
+    .mxeBody { padding: .8em; }
+    .mxeHeader { padding: .4em .3em !important; }
+    .mxeHint { display: none; }
+
+    .mxeRow { grid-template-columns: auto minmax(0, 1fr) 3em auto; gap: .2em .5em; }
+    .mxeStrip { grid-column: 2 / 5; grid-row: 2; height: .5em; margin-bottom: .5em; }
+    .mxeChevron { display: none; }
+}
+
+@media (max-width: 54em) {
+    /* Two lines, with the length between them. */
+    .mxeTools { gap: .5em; }
+    .mxeTransport, .mxeToggles { display: contents; }
+    .mxeTools .mxeUndo { margin-left: auto; }
+    .mxeInfo { order: 1; flex: 1 0 100%; }
+    .mxeTools .mxeFlat { order: 2; padding: .62em .55em !important; }
+    .mxeZoomTools { order: 3; margin-left: auto; padding-left: 0; border-left: 0; }
+    .mxeZoom { min-width: 3.4em; }
+
+    .mxeLanes { min-height: 25em; }
+    .mxeLane { display: flex; flex-direction: column; box-shadow: none; }
+    .mxeLaneHead { display: grid; grid-template-columns: auto minmax(6.5em, 1fr) auto auto; align-items: center; gap: .1em .5em; padding: .45em .5em; }
+    .mxeLaneName, .mxeLaneHead > .mxeButton .mxeLabel { display: none; }
+    .mxeLaneHead > .mxeButton { padding: .5em !important; }
+    .mxeDetail { grid-column: 1 / 5; grid-row: 2; min-height: 0; }
+    .mxeNudge .paper-icon-button-light { padding: .3em; }
+    .mxeLaneView { flex: 1 1 auto; min-height: 7em; border-left: 0; }
+
+    .mxeFooter { flex-wrap: wrap; padding: .5em .6em !important; }
+    .mxeMessage { order: -1; flex: 1 0 100%; text-align: center; }
+    .mxeMessage:empty { display: none; }
+    .mxeEditing .mxeFooter { justify-content: space-between; }
+    .mxeListing .mxeFooter { justify-content: flex-end; }
+    .mxeSave { gap: .5em; margin-left: auto; }
+}
+
+@media (max-width: 40em) {
+    .mxeActions { flex: 1 0 100%; flex-wrap: wrap; }
+    .mxeActions .mxeButton { padding: .5em .55em !important; }
+    .mxeSave { flex: 1 0 100%; flex-wrap: wrap; justify-content: flex-end; }
+}
+
+@media (max-width: 23em) {
+    .mxeTools .mxeFlat .mxeLabel { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .mxeSpin, .mxeLoadingSound .mxeLaneView::after { animation: none; }
+}
