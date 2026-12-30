@@ -183,6 +183,15 @@ class RunTests(unittest.TestCase):
         self.assertEqual(doc.pop("beats"), BEATS)
         self.assertEqual(json.loads(files.read_tags(path)["LOOPS"]), doc)
 
+    def test_temporary_files_of_a_killed_scan_are_removed(self):
+        self.track("Album/a.mp3")
+        leftover = os.path.join(self.music, "Album", files.TEMPORARY_PREFIX + "x.tmp")
+        open(leftover, "w").close()
+        self.scan("--output", "none")
+        self.assertTrue(os.path.exists(leftover))
+        self.scan()
+        self.assertEqual(sorted(os.listdir(os.path.dirname(leftover))), ["a.loops.json", "a.mp3"])
+
     def test_two_files_with_the_same_sidecar(self):
         self.track("a.mp3")
         self.track("a.flac")

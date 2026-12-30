@@ -16,9 +16,9 @@ ANALYSIS_VERSION = 1
 # Folders created by Synology NAS: thumbnails and deleted files
 IGNORED_FOLDERS = {"@eaDir", "#recycle"}
 
-# Peak memory of one analysis, measured (see README.md): the spectrograms grow with the length of the track
-BASE_MEMORY_MB = 900
-MEMORY_MB_PER_SECOND = 6
+# Measured (see README.md): the libraries and the model stay loaded, the spectrograms grow with the length of the track
+PROCESS_MEMORY_MB = 800
+TRACK_MEMORY_MB_PER_SECOND = 5.5
 
 
 class ScanError(Exception):
@@ -32,14 +32,18 @@ class Scanner:
         self.log = log
         self.stopped = threading.Event()
         self._analyzers = []
-        self._memory = MemoryBudget(settings.memory)
+        self._threads = []
+        self._memory = MemoryBudget(settings.memory - settings.jobs * PROCESS_MEMORY_MB)
         self._fingerprint = (f"v{ANALYSIS_VERSION} min={settings.min_score} suggest={settings.suggest_score} "
                              f"max={settings.max_loops} beats={int(settings.beats)}")
 
     def run(self):
         """Returns {outcome: number of files}, including "unchanged"."""
         settings = self.settings
-        found = find_files(settings.music, settings.output == "tags")
+        found, leftovers = find_files(settings.music, settings.output == "tags")
+        if settings.output != "none":
+            for file in leftovers:  # temporary files of a scan that was killed; no other scan is running now
+                os.unlink(file)
         if not found:
             raise ScanError(f"no audio file in {settings.music}: is the music folder mounted there?")
         selected = [f for f in found if matches(f, settings.path)] if settings.path else found
@@ -65,6 +69,8 @@ class Scanner:
         self.stopped.set()
         for analyzer in self._analyzers:
             analyzer.close()
+        for thread in self._threads:  # let a write in progress finish
+            thread.join(8)
 
     def _is_done(self, file):
         path = os.path.join(self.settings.music, file)
@@ -95,8 +101,9 @@ class Scanner:
                 results.put(self._scan(file, analyzer))
             analyzer.close()
 
-        for _ in range(jobs):
-            threading.Thread(target=work, daemon=True).start()
+        self._threads = [threading.Thread(target=work, daemon=True) for _ in range(jobs)]
+        for thread in self._threads:
+            thread.start()
 
         retry = []
         for number in range(1, len(todo) + 1):
@@ -137,8 +144,7 @@ class Scanner:
             raise PermissionError(f"cannot write in {folder}")
         self._read_existing(path, rate, rate)  # an unreadable document is reported before the long analysis
 
-        needed = BASE_MEMORY_MB + MEMORY_MB_PER_SECOND * duration
-        with self._memory.reserve(needed):
+        with self._memory.reserve(TRACK_MEMORY_MB_PER_SECOND * duration):
             if self.stopped.is_set():
                 raise WorkerCrash("scan interrupted")
             result = analyzer.analyze(path, settings.beats, settings.timeout)
@@ -214,8 +220,7 @@ class MemoryBudget:
     """Keeps the analyses running at the same time within the available memory, whatever the number of jobs."""
 
     def __init__(self, total_mb):
-        self._total = total_mb
-        self._free = total_mb
+        self._total = self._free = max(1, total_mb)
         self._changed = threading.Condition()
 
     def reserve(self, needed_mb):
@@ -238,19 +243,21 @@ class MemoryBudget:
 
 
 def find_files(music, tags_only):
-    """The audio files of the library, relative to its folder, sorted."""
+    """Returns the audio files of the library, relative to its folder and sorted, and the leftover temporary files."""
     extensions = files.TAG_EXTENSIONS if tags_only else files.EXTENSIONS
-    found = []
+    found, leftovers = [], []
     for folder, folders, names in os.walk(music):
         folders[:] = sorted(f for f in folders if not f.startswith(".") and f not in IGNORED_FOLDERS)
         for name in names:
-            if os.path.splitext(name)[1].lower() in extensions and not name.startswith("."):
+            if name.startswith(files.TEMPORARY_PREFIX):
+                leftovers.append(os.path.join(folder, name))
+            elif os.path.splitext(name)[1].lower() in extensions and not name.startswith("."):
                 found.append(os.path.relpath(os.path.join(folder, name), music))
     # Two files with the same name (song.flac, song.mp3) share one sidecar, whose positions fit only one of them.
     unique = {}
     for file in sorted(found):
         unique.setdefault(files.sidecar_path(file), file)
-    return sorted(found if tags_only else unique.values())
+    return sorted(found if tags_only else unique.values()), leftovers
 
 
 def matches(file, pattern):

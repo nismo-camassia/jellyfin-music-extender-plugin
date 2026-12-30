@@ -23,7 +23,7 @@ class BeatsTests(unittest.TestCase):
         result = beats.to_document(tracker(times), [], RATE, 200 * RATE)
         self.assertLess(errors_ms(times, result).max(), 4)
         self.assertLess(errors_ms(times, result).mean(), 1.5)
-        self.assertAlmostEqual(result["tempo"], 128.02, delta=0.5)
+        self.assertAlmostEqual(result["tempo"], 128.02, delta=0.05)
 
     def test_the_grid_follows_a_changing_tempo(self):
         times = 0.5 + np.cumsum(60 / np.linspace(100, 130, 150))

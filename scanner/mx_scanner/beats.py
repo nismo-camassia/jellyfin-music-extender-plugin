@@ -47,8 +47,13 @@ def to_document(beats, downbeats, rate, total_samples):
         positions.append(position)
     if len(positions) < MIN_BEATS:
         return None
-    tempo = 60 * rate / float(np.median(np.diff(positions)))
-    result = {"tempo": round(tempo, 2), "positions": positions}
+    result = {"tempo": round(60 * rate / _beat_length(np.array(positions)), 2), "positions": positions}
     if bars:
         result["downbeats"] = bars
     return result
+
+
+def _beat_length(positions):
+    """The usual distance between two beats. Measured over several beats, which divides the imprecision of the ends."""
+    span = min(16, len(positions) // 2)
+    return float(np.median(positions[span:] - positions[:-span])) / span

@@ -63,7 +63,7 @@ def parse_settings(arguments, environ):
 
     settings.cpus = len(os.sched_getaffinity(0))
     settings.memory = settings.memory or available_memory_mb() * 8 // 10
-    settings.jobs = settings.jobs or max(1, min(settings.cpus // 2, settings.memory // 2000))
+    settings.jobs = settings.jobs or max(1, min(settings.cpus // 4, settings.memory // 2000))
     return settings
 
 

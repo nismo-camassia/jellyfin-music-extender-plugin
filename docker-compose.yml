@@ -27,3 +27,27 @@ services:
     volumes:
       - ${MUSIC_DIR:-./dev/music}:/music:ro
       - ./dev/loops:/work
+
+  # Loop and beat detection for a whole library, run on demand (scanner/README.md):
+  #   MUSIC_DIR=/path/to/music docker compose run --rm scanner
+  # It writes .loops.json files next to the tracks. MX_OUTPUT=none only makes a report.
+  scanner:
+    build: scanner
+    profiles: ["tools"]
+    init: true
+    # On a Linux host, the owner of the music, e.g. "1000:1000"
+    user: "${MX_USER:-0:0}"
+    environment:
+      MX_OUTPUT: ${MX_OUTPUT:-sidecar}
+      MX_PATH: ${MX_PATH:-}
+      MX_FORCE: ${MX_FORCE:-}
+      MX_BEATS: ${MX_BEATS:-}
+      MX_MIN_SCORE: ${MX_MIN_SCORE:-}
+      MX_SUGGEST_SCORE: ${MX_SUGGEST_SCORE:-}
+      MX_MAX_LOOPS: ${MX_MAX_LOOPS:-}
+      MX_JOBS: ${MX_JOBS:-}
+      MX_MEMORY: ${MX_MEMORY:-}
+      MX_TIMEOUT: ${MX_TIMEOUT:-}
+    volumes:
+      - ${MUSIC_DIR:-./dev/music}:/music
+      - ${MX_STATE_DIR:-./dev/scanner}:/state
