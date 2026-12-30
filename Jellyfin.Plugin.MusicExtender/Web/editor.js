@@ -18,6 +18,9 @@
     const DEFAULT_SPAN = LISTEN_SECONDS * 2;
     const MIN_SPAN = 0.01;
     const MAX_SPAN = 60;
+    /** Two presses closer than this, in time and place, are a double click, or a double tap. */
+    const DOUBLE_PRESS_MS = 500;
+    const DOUBLE_PRESS_PIXELS = 40;
     const MAGNET_KEY = 'musicExtender.magnet';
     const MARKERS = ['start', 'end'];
 
@@ -107,7 +110,7 @@
 
     /**
      * host: { client, itemId, language, media() (the audio element of the player), onTrack(itemId, track) (called with the
-     * loops each time they are read or changed), onClose() }.
+     * loops each time they are read or changed), onClose(), press: { x, y } (where the user clicked to open the dialog) }.
      */
     class Editor {
         constructor(host) {
@@ -128,6 +131,10 @@
             this.messageTimer = 0;
             this.replayTimer = 0;
             this.frame = 0;
+            // The last press of a pointer in the dialog, or the one that opened it.
+            this.press = { x: host.press.x, y: host.press.y, time: performance.now(), ignored: true };
+            this.renewed = 0;           // when the buttons were last replaced by others
+            this.tabbed = false;        // the focus was moved with the Tab key, not with a pointer
 
             this.build();
             this.enterHistory();
@@ -146,6 +153,9 @@
             }, [this.header, this.body, this.footer]);
             this.backdrop = h('div', { class: 'dialogBackdrop dialogBackdropOpened' });
             this.root = h('div', { class: 'dialogContainer musicExtenderEditor' }, [this.dialog]);
+            ['pointerdown', 'click'].forEach((name) => {
+                this.root.addEventListener(name, (e) => this.filterPress(e), true);
+            });
             this.root.addEventListener('pointerdown', (e) => {
                 if (e.target === this.root) {
                     e.preventDefault();
@@ -168,6 +178,11 @@
                 this.resumePlayer = false;
                 this.stop();
             };
+            this.onVolume = () => {
+                if (this.sound && this.sound.player) {
+                    this.sound.player.followVolume();
+                }
+            };
             this.onUnload = (e) => {
                 if (this.changed()) {
                     e.preventDefault();
@@ -178,11 +193,33 @@
             window.addEventListener('beforeunload', this.onUnload);
             document.addEventListener('focusin', this.onFocus, true);
             document.addEventListener('play', this.onMediaPlay, true);
+            document.addEventListener('volumechange', this.onVolume, true);
 
             this.opener = document.activeElement;
             document.body.appendChild(this.backdrop);
             document.body.appendChild(this.root);
             this.dialog.focus();
+        }
+
+        /**
+         * The second press of a double click must not reach what has just taken the place of the button pressed first:
+         * "Reject" where "Restore" was, the waveform where the list was…
+         */
+        filterPress(e) {
+            const last = this.press;
+            const now = performance.now();
+            if (e.type === 'pointerdown') {
+                const isDouble = now - last.time < DOUBLE_PRESS_MS
+                    && Math.hypot(e.clientX - last.x, e.clientY - last.y) < DOUBLE_PRESS_PIXELS;
+                this.press = { x: e.clientX, y: e.clientY, time: now, ignored: isDouble && (last.ignored || this.renewed > last.time) };
+                this.tabbed = false;
+            }
+
+            // The click of an ignored press is ignored too, but not one from the keyboard (detail is 0).
+            if (this.press.ignored && (e.type === 'pointerdown' || e.detail > 0 && now - last.time < DOUBLE_PRESS_MS)) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+            }
         }
 
         /** Like the dialogs of jellyfin-web: the back button of the browser, or of the phone, closes the dialog. */
@@ -224,6 +261,7 @@
             window.removeEventListener('popstate', this.onPopState);
             document.removeEventListener('focusin', this.onFocus, true);
             document.removeEventListener('play', this.onMediaPlay, true);
+            document.removeEventListener('volumechange', this.onVolume, true);
             this.root.remove();
             this.backdrop.remove();
             if (!moved && history.state && history.state.musicExtender) {
@@ -277,6 +315,7 @@
             const previous = document.activeElement;
             return new Promise((resolve) => {
                 const done = (value) => {
+                    this.renewed = performance.now();
                     this.question.element.remove();
                     this.question = null;
                     if (!this.closed && previous && previous.isConnected) {
@@ -295,10 +334,19 @@
                         h('div', { class: 'mxeAnswers' + (answers.length > 2 ? ' mxeAnswersList' : '') }, buttons)
                     ])
                 ]);
+                this.renewed = performance.now();
                 this.question = { element: box, cancel: function () { done(null); } };
                 this.dialog.appendChild(box);
                 buttons[buttons.length - 1].focus();
             });
+        }
+
+        /** Asks before losing something for good. */
+        async confirm(title, text, action) {
+            return await this.ask(title, text, [
+                { label: this.t.cancel, kind: 'raised', value: null },
+                { label: action, kind: 'raised button-delete', value: true }
+            ]) === true;
         }
 
         /** A line at the bottom of the dialog. Errors stay until the next message. */
@@ -348,16 +396,16 @@
             }
 
             const known = { 403: this.t.forbidden, 404: this.t.missing }[response.status];
-            throw new Error(known || await this.serverReason(response));
+            throw Object.assign(new Error(known || await this.serverReason(response)), { status: response.status });
         }
 
-        /** The explanation given by the server: a text, or a JSON object with "detail" and "title". */
+        /** The explanation given by the server: a text, or a JSON object with "errors" (a list for each field), "detail" and "title". */
         async serverReason(response) {
             const text = await response.text().catch(function () { return ''; });
             let reason = text;
             try {
                 const json = JSON.parse(text);
-                reason = typeof json === 'string' ? json : json.detail || json.title;
+                reason = typeof json === 'string' ? json : Object.values(json.errors || {}).flat().join(' ') || json.detail || json.title;
             } catch (e) { /* plain text */ }
             return this.t.failed(response.status) + (reason && reason.length < 300 ? ' ' + reason : '');
         }
@@ -434,17 +482,45 @@
 
         async putLoop(loop, changes) {
             const body = Object.assign({
-                Name: loop.Name || null, Start: loop.Start, End: loop.End, XfadeMs: loop.XfadeMs, IsDefault: loop.IsDefault, Status: 'accepted'
+                // A name read from a file can be longer than what the server takes.
+                Name: core.cutName(loop.Name || '') || null, Start: loop.Start, End: loop.End, XfadeMs: loop.XfadeMs, IsDefault: loop.IsDefault, Status: 'accepted'
             }, changes);
             this.setTrack(await this.request('PUT', this.loopPath(loop.Id), body));
+        }
+
+        /** Removes what Jellyfin holds of a loop, then reads those of the track again. */
+        async deleteLoop(id) {
+            try {
+                await this.request('DELETE', this.loopPath(id));
+            } catch (e) {
+                // Already removed: a former try got that far, then lost the connection.
+                if (e.status !== 404 && e.status !== 409) {
+                    throw e;
+                }
+            }
+
+            this.setTrack(await this.request('GET', 'Items/' + this.host.itemId + '/Loops'));
         }
 
         findLoop(id) {
             return this.track.Loops.find(function (l) { return l.Id === id; });
         }
 
+        /** Whether a loop can be played. When none can, the next one to be saved is the one in use, whatever is asked. */
+        hasPlayable() {
+            return this.track.Loops.some(function (l) { return l.Status === 'accepted'; });
+        }
+
+        isTooShort(loop) {
+            return core.isTooShort(loop.Start, loop.End, this.track.SampleRate);
+        }
+
+        defaultName(loop) {
+            return this.t.loopNumber(this.track.Loops.indexOf(loop) + 1);
+        }
+
         loopName(loop) {
-            return loop.Name || this.t.loopNumber(this.track.Loops.indexOf(loop) + 1);
+            return loop.Name || this.defaultName(loop);
         }
 
         time(sample, decimals) {
@@ -484,7 +560,7 @@
                     s.buffer = loaded.buffer;
                     s.exact = loaded.exact;
                     s.summary = core.summarize(s.buffer);
-                    s.player = new sound.Player(s.context, s.buffer, () => this.stop());
+                    s.player = new sound.Player(s.context, s.buffer, () => this.volume(), () => this.stop());
                     s.state = 'ready';
                 } catch (e) {
                     if (s.abort.signal.aborted) {
@@ -522,6 +598,12 @@
 
         total() {
             return this.sound && this.sound.buffer ? this.sound.buffer.length : this.track.TotalSamples;
+        }
+
+        /** That of the player, which the previews take the place of. */
+        volume() {
+            const media = this.host.media();
+            return !media ? 1 : media.muted ? 0 : media.volume;
         }
 
         /** Plays something, see previewPlan. id is that of the loop, for the list. */
@@ -661,6 +743,7 @@
             this.stop();
             this.dropLanes();
             this.view = 'list';
+            this.renewed = performance.now();
             this.draft = null;
             this.rows = [];
             this.dialog.classList.remove('mxeEditing', 'mxeLoadingSound');
@@ -713,7 +796,8 @@
             const open = h('button', { type: 'button', class: 'mxeOpen', 'aria-label': t.open(name), onClick: () => this.editLoop(loop) }, [
                 h('span', { class: 'mxeName', text: name }),
                 h('span', { class: 'secondaryText mxeTimes', text: this.time(loop.Start) + ' → ' + this.time(loop.End) }),
-                h('span', { class: 'secondaryText mxeLength', text: this.time(loop.End - loop.Start) })
+                h('span', { class: 'secondaryText mxeLength', text: this.time(loop.End - loop.Start) }),
+                this.isTooShort(loop) ? h('span', { class: 'mxeShort', text: t.tooShort }) : null
             ]);
             const playhead = h('span', { class: 'mxePlayhead', hidden: true });
             const part = h('span', { class: 'mxePart' });
@@ -786,7 +870,7 @@
                 }
             }
 
-            this.showEditor({ id: core.newLoopId(), name: '', start: start, end: end, xfadeMs: 0, isDefault: this.track.Loops.length === 0 }, null);
+            this.showEditor({ id: core.newLoopId(), name: '', start: start, end: end, xfadeMs: 0, isDefault: false }, null);
         }
 
         /** draft: what is being edited. loop: the loop as saved on the server, or null for a new one. */
@@ -794,11 +878,13 @@
             this.stop();
             this.dropLanes();
             this.view = 'edit';
+            draft.isDefault = draft.isDefault || !this.hasPlayable();
             this.draft = draft;
             this.loop = loop;
             this.saved = isImported ? null : Object.assign({}, draft);
             this.moves = [];
             this.locked = false;
+            this.following = null;
             this.active = 'start';
             this.span = DEFAULT_SPAN * this.track.SampleRate;
             this.centre = { start: draft.start, end: draft.end };
@@ -877,7 +963,7 @@
 
         showName() {
             this.nameInput.value = this.draft.name;
-            this.nameInput.placeholder = this.loop ? this.loopName(this.loop) : this.t.newLoop;
+            this.nameInput.placeholder = this.loop ? this.defaultName(this.loop) : this.t.newLoop;
             // The style gives the field the width of this text.
             this.nameBox.dataset.text = this.draft.name || this.nameInput.placeholder;
         }
@@ -905,7 +991,10 @@
                     this.activate(which);
                     time.select();
                 },
-                onInput: () => { this.fields[which].typed = true; },
+                onInput: () => {
+                    this.fields[which].typed = true;
+                    this.refreshActions();
+                },
                 onBlur: () => this.applyTime(which)
             });
             const detail = h('div', { class: 'mxeDetail secondaryText', id: 'mxeDetail-' + which });
@@ -937,10 +1026,11 @@
         /** A button whose action repeats while it is held. */
         holdButton(iconName, action) {
             let timer = 0;
+            let done = false; // by the press: nothing is left to do for the click that follows
             const end = function () { clearTimeout(timer); };
             const btn = iconButton(iconName, '', (e) => {
-                if (e.detail === 0) {
-                    action(); // from the keyboard: the pointer events did the rest
+                if (e.detail === 0 || !done) { // 0: from the keyboard
+                    action();
                 }
             });
             btn.addEventListener('pointerdown', (e) => {
@@ -950,10 +1040,16 @@
 
                 document.activeElement.blur(); // takes what was typed in a time field into account first
                 const repeat = () => {
+                    done = true;
                     action();
                     timer = setTimeout(repeat, 70);
                 };
-                action();
+                // A finger may be there to scroll the dialog: wait until it leaves the button, or stays on it.
+                done = e.pointerType === 'mouse';
+                if (done) {
+                    action();
+                }
+
                 end();
                 timer = setTimeout(repeat, 450);
             });
@@ -964,6 +1060,7 @@
         buildActions() {
             const t = this.t;
             const loop = this.loop;
+            this.renewed = performance.now();
             const left = [button('mxeFlat', 'file_download', t.exportFile, t.exportTitle, () => this.exportLoop())];
             if (!this.canEdit) {
                 this.footer.replaceChildren(h('div', { class: 'mxeActions' }, left), this.message);
@@ -977,11 +1074,11 @@
             left.unshift(button('mxeFlat', 'file_upload', t.importFile, t.importTitle, () => this.chooseFile()));
             const onlyHere = loop && loop.Origin === 'database' && !loop.OverridesFile;
             if (loop && loop.Status === 'rejected') {
-                left.push(button('mxeFlat', 'restore', t.restore, t.restoreTitle, () => this.restoreLoop()));
+                left.push(button('mxeFlat', 'restore', t.restore, t.restoreTitle, () => this.leave(() => this.restoreLoop())));
             } else if (loop && !onlyHere) {
                 left.push(button('mxeFlat', 'block', t.reject, t.rejectTitle, () => this.rejectLoop()));
                 if (loop.OverridesFile) {
-                    left.push(button('mxeFlat', 'settings_backup_restore', t.original, t.originalTitle, () => this.restoreLoop()));
+                    left.push(button('mxeFlat', 'settings_backup_restore', t.original, t.originalTitle, () => this.undoEdits()));
                 }
             }
 
@@ -993,7 +1090,7 @@
                 this.draft.isDefault = this.useBox.checked;
                 this.refreshActions();
             } });
-            this.useLabel = h('label', { class: 'mxeUse', title: t.use }, [this.useBox, h('span', { text: t.useForPlayback })]);
+            this.useLabel = h('label', { class: 'mxeUse' }, [this.useBox, h('span', { text: t.useForPlayback })]);
             this.copyButton = loop ? button('raised', 'content_copy', t.copy, null, () => this.save(true)) : null;
             // Saving makes a loop playable: say so when it was not.
             const saveLabel = !loop ? t.save : loop.Status === 'accepted' ? t.update : t.approve;
@@ -1019,7 +1116,9 @@
         }
 
         limits() {
-            return { total: this.total(), minLength: this.minLength(), locked: this.locked };
+            // The decoded track can be longer than Jellyfin thinks (MP3).
+            const total = Math.min(this.total(), core.furthestEnd(this.track.TotalSamples, this.track.SampleRate));
+            return { total: total, minLength: this.minLength(), locked: this.locked };
         }
 
         /** Whether leaving would lose something. */
@@ -1086,7 +1185,8 @@
         refreshActions() {
             const loop = this.loop;
             const state = !loop ? '' : loop.Status === 'suggested' ? this.t.stateSuggested
-                : loop.Status === 'rejected' ? this.t.stateRejected : loop.IsDefault ? this.t.stateActive : '';
+                : loop.Status === 'rejected' ? this.t.stateRejected : this.isTooShort(loop) ? this.t.stateTooShort
+                    : loop.IsDefault ? this.t.stateActive : '';
             this.chip.textContent = [state, loop ? this.score(loop) : ''].filter(Boolean).join(' · ');
             this.chip.hidden = !this.chip.textContent;
             this.chip.className = 'mxeChip' + (loop ? ' mxe-' + loop.Status : '');
@@ -1096,7 +1196,9 @@
             }
 
             const changed = this.changed();
-            this.saveButton.disabled = this.busy || !(changed || !loop || loop.Status !== 'accepted');
+            // A time being typed is only read when its field is left, by the click on this button for example.
+            const typing = MARKERS.some((which) => this.fields[which].typed);
+            this.saveButton.disabled = this.busy || !(changed || typing || !loop || loop.Status !== 'accepted');
             this.saveButton.title = changed ? this.t.unsaved : '';
             this.dialog.classList.toggle('mxeChanged', changed);
             if (this.copyButton) {
@@ -1104,6 +1206,8 @@
             }
 
             this.useBox.checked = this.draft.isDefault;
+            this.useBox.disabled = !this.hasPlayable();
+            this.useLabel.title = this.useBox.disabled ? this.t.useOnly : this.t.use;
             // The loop in use stays so until another one is chosen.
             this.useLabel.hidden = !!loop && loop.IsDefault;
         }
@@ -1183,10 +1287,10 @@
 
         /** While a marker is dragged: in a lane, whose view stays still, or in the overview, which the lanes follow. */
         drag(which, sample, isOverview) {
-            const snap = this.magnet && this.grid;
-            const target = Math.round(snap ? core.nearestBeat(this.grid.positions, sample) : sample);
-            const next = core.moveMarker(this.draft, which, target, this.limits());
-            if (snap && next[which] !== target) {
+            const next = this.magnet && this.grid
+                ? core.moveMarkerTo(this.draft, which, core.nearestBeat(this.grid.positions, sample), this.limits())
+                : core.moveMarker(this.draft, which, sample, this.limits());
+            if (!next) {
                 return; // that beat is out of reach
             }
 
@@ -1202,6 +1306,11 @@
         }
 
         drop() {
+            const last = this.moves[this.moves.length - 1];
+            if (last && last.start === this.draft.start && last.end === this.draft.end) {
+                this.moves.pop(); // back where it was: nothing to undo
+            }
+
             this.refresh();
             this.follow(this.active);
             this.replay();
@@ -1229,11 +1338,14 @@
 
         /** To the next beat, or by 100 ms if the beats are not known. */
         step(which, direction) {
-            const target = this.grid
-                ? core.neighbourBeat(this.grid.positions, this.draft[which], direction)
-                : this.draft[which] + direction * Math.round(this.track.SampleRate / 10);
-            if (target !== null) {
-                this.moveTo(which, target, 'step-' + which);
+            if (!this.grid) {
+                this.moveTo(which, this.draft[which] + direction * Math.round(this.track.SampleRate / 10), 'step-' + which);
+                return;
+            }
+
+            const beat = core.neighbourBeat(this.grid.positions, this.draft[which], direction);
+            if (beat !== null && core.moveMarkerTo(this.draft, which, beat, this.limits())) { // or it is out of reach
+                this.moveTo(which, beat, 'step-' + which);
             }
         }
 
@@ -1292,6 +1404,12 @@
             const last = this.moves.pop();
             if (last) {
                 this.place(last);
+                (last.imported || []).forEach((change) => {
+                    if (this.draft[change.key] === change.to) { // the name may have been typed again since
+                        this.draft[change.key] = change.from;
+                    }
+                });
+                this.showName();
                 MARKERS.forEach((which) => { this.centre[which] = this.draft[which]; });
                 this.refresh();
                 this.replay();
@@ -1373,7 +1491,7 @@
             const sent = Object.assign({}, draft);
             let name = draft.name.trim();
             if (asCopy && this.saved && name === this.saved.name.trim()) {
-                name = t.copyName(name || this.loopName(loop)).slice(0, 100);
+                name = t.copyName(name || this.loopName(loop));
             }
 
             const id = asCopy ? core.newLoopId() : draft.id;
@@ -1419,52 +1537,58 @@
             });
         }
 
-        /** Brings a rejected loop back, or the loop of the file in place of the one saved in Jellyfin. */
-        restoreLoop() {
-            this.leave(async () => {
-                const loop = this.loop;
-                const done = await this.change(async () => {
-                    if (loop.OverridesFile) {
-                        await this.request('DELETE', this.loopPath(loop.Id));
-                        this.setTrack(await this.request('GET', 'Items/' + this.host.itemId + '/Loops'));
-                    }
+        /** Brings a rejected loop back as it was before, with what had been changed in it. */
+        async restoreLoop() {
+            const loop = this.loop;
+            const done = await this.change(async () => {
+                if (loop.OverridesFile) {
+                    // Without the version of Jellyfin, the loop of the file is a suggestion again if it was one.
+                    await this.deleteLoop(loop.Id);
+                }
 
+                const now = this.findLoop(loop.Id);
+                if (now && this.isEdited(loop, now)) {
+                    await this.putLoop(loop, { IsDefault: now.IsDefault });
+                } else if (now && now.Status === 'rejected') {
                     // Rejected in the file itself, or only stored in Jellyfin: accept it.
-                    const now = this.findLoop(loop.Id);
-                    if (now && now.Status === 'rejected') {
-                        await this.putLoop(now);
-                    }
-                });
-                if (!done) {
-                    return;
+                    await this.putLoop(now);
                 }
-
-                const restored = this.findLoop(loop.Id);
-                if (restored) {
-                    this.editLoop(restored);
-                } else {
-                    this.showList();
-                }
-
-                this.say(this.t.restored);
             });
+            if (done) {
+                this.showRestored(loop.Id);
+            }
+        }
+
+        /** Whether a loop saved in Jellyfin is more than a copy of the one of the file. */
+        isEdited(loop, original) {
+            return loop.Start !== original.Start || loop.End !== original.End || loop.XfadeMs !== original.XfadeMs
+                || core.cutName(loop.Name || '') !== core.cutName(original.Name || '');
+        }
+
+        /** The loop of the file, in place of the one saved in Jellyfin. */
+        async undoEdits() {
+            const loop = this.loop;
+            if (await this.confirm(this.t.originalAsk, this.t.originalText, this.t.original)
+                && await this.change(() => this.deleteLoop(loop.Id))) {
+                this.showRestored(loop.Id);
+            }
+        }
+
+        showRestored(id) {
+            const loop = this.findLoop(id);
+            if (loop) {
+                this.editLoop(loop);
+            } else {
+                this.showList();
+            }
+
+            this.say(this.t.restored);
         }
 
         async removeLoop() {
             const loop = this.loop;
-            const answer = await this.ask(this.t.removeAsk, this.t.removeText, [
-                { label: this.t.cancel, kind: 'raised', value: null },
-                { label: this.t.remove, kind: 'raised button-delete', value: 'remove' }
-            ]);
-            if (answer !== 'remove') {
-                return;
-            }
-
-            const done = await this.change(async () => {
-                await this.request('DELETE', this.loopPath(loop.Id));
-                this.setTrack(await this.request('GET', 'Items/' + this.host.itemId + '/Loops'));
-            });
-            if (done) {
+            if (await this.confirm(this.t.removeAsk, this.t.removeText, this.t.remove)
+                && await this.change(() => this.deleteLoop(loop.Id))) {
                 this.showList();
                 this.say(this.t.removed);
             }
@@ -1510,7 +1634,7 @@
             let doc;
             this.say('');
             try {
-                doc = core.importDocument(text, rate, this.total());
+                doc = core.importDocument(text, rate, this.track.TotalSamples);
             } catch (e) {
                 this.say(this.t.importErrors[e.code] || e.message, true);
                 return;
@@ -1531,18 +1655,22 @@
             if (this.view === 'edit') {
                 this.remember();
                 this.place(loop);
-                this.draft.xfadeMs = loop.xfadeMs;
+                // Undone with the positions.
+                const changes = [{ key: 'xfadeMs', from: this.draft.xfadeMs, to: loop.xfadeMs }];
                 if (loop.name && !this.draft.name.trim()) {
-                    this.draft.name = loop.name;
-                    this.showName();
+                    changes.push({ key: 'name', from: this.draft.name, to: loop.name });
                 }
+
+                changes.forEach((change) => { this.draft[change.key] = change.to; });
+                this.moves[this.moves.length - 1].imported = changes;
+                this.showName();
 
                 MARKERS.forEach((which) => { this.centre[which] = this.draft[which]; });
                 this.refresh();
                 this.replay();
             } else {
                 this.showEditor({
-                    id: core.newLoopId(), name: loop.name, start: loop.start, end: loop.end, xfadeMs: loop.xfadeMs, isDefault: this.track.Loops.length === 0
+                    id: core.newLoopId(), name: loop.name, start: loop.start, end: loop.end, xfadeMs: loop.xfadeMs, isDefault: false
                 }, null, true);
             }
 
@@ -1573,6 +1701,7 @@
             }
 
             if (e.key === 'Tab') {
+                this.tabbed = true;
                 this.keepFocus(e);
                 return;
             }
@@ -1615,8 +1744,9 @@
                 this.zoom(0.5);
             } else if (e.key === '-') {
                 this.zoom(2);
-            } else if (e.key === ' ' && !(target.matches('button, input') && target.matches(':focus-visible'))) {
-                // A button reached with the keyboard keeps its space bar; one that was clicked does not.
+            } else if (e.key === ' ' && !(target.matches('button, input') && this.tabbed)) {
+                // A button reached with the keyboard keeps its space bar; one that was clicked does not. The browser cannot
+                // tell: for Chrome, a clicked button matches :focus-visible as soon as a key is pressed.
                 if (!e.repeat) {
                     if (this.playing) {
                         this.stop();

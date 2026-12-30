@@ -82,11 +82,12 @@
         return { buffer: await options.context.decodeAudioData(original), exact: false };
     }
 
-    /** Plays the plans of editor-core.js. onStop is called when the sound ends by itself. */
+    /** Plays the plans of editor-core.js. volume() is asked at each start, onStop is called when the sound ends by itself. */
     class Player {
-        constructor(context, buffer, onStop) {
+        constructor(context, buffer, volume, onStop) {
             this.context = context;
             this.buffer = buffer;
+            this.volume = volume;
             this.onStop = onStop;
             this.current = null;
         }
@@ -98,7 +99,7 @@
         play(plan) {
             this.stop();
             this.context.resume();
-            this.current = Player.schedule(this.context, this.buffer, plan, this.context.currentTime + START_DELAY);
+            this.current = Player.schedule(this.context, this.buffer, plan, this.context.currentTime + START_DELAY, this.volume());
             const started = this.current;
             started.source.onended = () => {
                 if (this.current === started) {
@@ -122,6 +123,13 @@
             playing.source.stop(now + FADE_SECONDS * 2);
         }
 
+        /** The volume has changed. */
+        followVolume() {
+            if (this.current) {
+                this.current.output.gain.setTargetAtTime(this.volume(), this.context.currentTime, FADE_SECONDS);
+            }
+        }
+
         /** The sample being heard, or null. */
         position() {
             if (!this.current) {
@@ -134,7 +142,7 @@
         }
 
         /** Also used by the tests, with an OfflineAudioContext. */
-        static schedule(context, buffer, plan, time) {
+        static schedule(context, buffer, plan, time, volume) {
             const rate = buffer.sampleRate;
             // On a whole sample, or the browser would interpolate every sample.
             const when = core.samplesToSeconds(Math.ceil(time * rate), rate);
@@ -146,11 +154,15 @@
                 source.loopEnd = core.samplesToSeconds(plan.loopEnd, rate);
             }
 
+            // The volume is apart from the fades, so that each can change during the other.
+            const output = context.createGain();
+            output.gain.value = volume;
+            output.connect(context.destination);
             const gain = context.createGain();
             gain.gain.setValueAtTime(0, when);
             gain.gain.linearRampToValueAtTime(1, when + FADE_SECONDS);
             source.connect(gain);
-            gain.connect(context.destination);
+            gain.connect(output);
             source.start(when, core.samplesToSeconds(plan.from, rate));
             if (plan.length !== Infinity) {
                 const end = when + plan.length / rate;
@@ -159,7 +171,7 @@
                 source.stop(end);
             }
 
-            return { source: source, gain: gain, plan: plan, when: when };
+            return { source: source, gain: gain, output: output, plan: plan, when: when };
         }
     }
 
