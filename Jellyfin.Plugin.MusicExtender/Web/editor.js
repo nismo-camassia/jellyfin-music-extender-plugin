@@ -506,7 +506,7 @@
             return s.promise;
         }
 
-        /** Frees the memory: a track of 8 minutes takes about 180 MB once decoded. */
+        /** Frees the memory: a track of 8 minutes takes about 170 MB once decoded. */
         dropSound() {
             const s = this.sound;
             this.sound = null;
