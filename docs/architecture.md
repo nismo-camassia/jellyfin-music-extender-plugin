@@ -1,6 +1,8 @@
 # Code architecture
 
-This document describes the state of v1: the data format (#3), storage and API (#4), indexing (#5), the first version of the web player (#7) and the loop editor (#8). Automatic detection (#6) will come next.
+This document describes the state of v1, made of two programs:
+- **the plugin**: the data format (#3), storage and API (#4), indexing (#5), the first version of the web player (#7) and the loop editor (#8);
+- **[the scanner](#the-scanner-scanner)**, a container image that detects the loops and the beats of a library (#6). It runs apart from Jellyfin and is optional: loops can also come from existing tags, or be made in the editor.
 
 ## Overview
 
@@ -199,6 +201,7 @@ dotnet test
 `setup.py` starts a disposable Jellyfin 12.4 in Docker (`mx-e2e-jellyfin`, port 8097) with the plugin built from the sources, an administrator, a user allowed to edit loops, one who is not, and tracks covering each case of the loop format. `check_api.sh` then calls every route as each user, and checks what survives a restart, an import and an unusable database. `check_editor.sh` uses the loop editor in Chromium and Firefox, with Playwright: gestures, keyboard, a phone, what is saved, a slow server, and the sound, compared with ffmpeg and recorded around the jump. How to run them is in the [README](../README.md#tests).
 
 ## What remains for v1
+- **#6, detection**: the scanner is started from the host, by hand or on a schedule, and its image has to be built from the sources: nothing publishes it yet. The points it finds can still be 3 to 5 ms away from a perfect seam, see its [known limits](../scanner/README.md#known-limits).
 - **#7, the web player**: the first version is done (button, menu, loop engine). Still to do: crossfade (`xfadeMs`), and a more precise engine if #9 shows that seeking is not good enough (e.g. Web Audio).
 - **#9, the browser test**, before freezing the loop engine.
 - The points of #4 not handled yet: an identity more robust than the path (audio fingerprint, MusicBrainz ID).
