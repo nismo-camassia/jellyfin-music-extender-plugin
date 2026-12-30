@@ -11,7 +11,7 @@ from . import detect, document, files, rules
 from .worker import Analyzer, WorkerCrash
 
 # Bump it when the analysis changes enough to be worth scanning everything again
-ANALYSIS_VERSION = 1
+ANALYSIS_VERSION = 2
 
 # Temporary files older than this were left by a scan that was killed: a write takes a few seconds
 LEFTOVER_AGE = 3600  # seconds

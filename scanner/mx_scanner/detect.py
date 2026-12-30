@@ -57,9 +57,13 @@ def analyze(path, with_beats):
         audio, candidates = _find_loops(wav)
     if audio is None:
         return {"rate": 0, "samples": 0, "candidates": [], "beats": None}
+    from . import seam
+
+    mono = audio.playback_audio.mean(axis=1)
+    candidates = [(start, seam.exact_end(audio.playback_audio, mono, audio.rate, start, end), score)
+                  for start, end, score in candidates]
     result = {"rate": audio.rate, "samples": audio.length, "candidates": candidates, "beats": None}
     if with_beats:
-        mono = audio.playback_audio.mean(axis=1)
         del audio
         result["beats"] = _find_beats(mono, result["rate"])
     return result

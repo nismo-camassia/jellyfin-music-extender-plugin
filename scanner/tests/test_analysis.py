@@ -39,7 +39,7 @@ class AnalysisTests(unittest.TestCase):
                 start, end, score = result["candidates"][0]
                 self.assertGreater(score, 0.95)
                 repeats = (end - start) / rate / length
-                self.assertAlmostEqual(repeats * length, round(repeats) * length, delta=0.015)
+                self.assertAlmostEqual(repeats * length, round(repeats) * length, delta=0.0002)  # seam.py: 10 samples at most
                 self.assertIsNotNone(rules.loop_length(result["candidates"], rate))
 
                 grid = np.array(result["beats"]["positions"]) / rate

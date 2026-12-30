@@ -58,6 +58,18 @@ Around a loop that a person rejected in the `.loops.json` file or the `LOOPS` ta
 
 The third condition of the first rule is stricter than the rule of v1 (issue #2), and was added after looking at real results: *Dark Caverns* loops over 108.00 s, but candidates of 105.00, 105.19 and 113.99 s also score above 0.95.
 
+### Exact seams
+
+PyMusicLooper works on steps of 512 samples (11 ms), then moves A and B separately to a nearby zero crossing. B can end up several milliseconds away from the exact repetition of A. So the scanner compares the original audio around A and around B, 1 s on each side ([`seam.py`](mx_scanner/seam.py)). It moves B, by 15 ms at most, when all of this is true:
+
+- on one side of the seam at least, the music after the move is nearly the same: the energy of the difference is below 3 % of that of the music;
+- no other position is almost as good (a held note looks the same one period later);
+- in the 5 ms around the seam, the waveforms get closer, and the jump adds no sharp angle that could be heard as a click.
+
+Otherwise B stays where PyMusicLooper put it. A never moves. The rules above are applied to the final positions.
+
+The values were chosen on 29 real tracks (game music, AC/DC, electronic music), then checked on 42 others. Over the 2,105 candidates that were moved, 5 ms in the middle case, the difference between the waveforms within 2 ms of the seam went from about 2 (unrelated) to less than 0.01 in the middle case. It increased for none of them, nor within 20 or 200 ms, and no track had a loop whose status changed. Nothing was moved in the 7 AC/DC tracks.
+
 ## What is never changed
 
 - **Loops made, changed or rejected by a person** (`source` other than `auto`, or `status: rejected`), with all their fields. Only an `id` that the plugin cannot use (missing, invalid or used twice) is replaced, by the one the plugin was already giving. If one of them is the default, it stays the default. A candidate similar to a manual loop is not offered.
@@ -112,7 +124,7 @@ On these tracks, the length of a confident loop is then a whole number of beats,
 
 ## Known limits
 
-- **The seam is not always exact to the sample.** PyMusicLooper moves A and B separately to a nearby zero crossing. Among 15 accepted loops, 10 are within 0.4 ms of a perfect repetition, and 5 are 3 to 5 ms off, which a cross-correlation measures easily. Moving B by that amount would fix it.
+- **The seam is exact to the sample only when the music itself is repeated.** When the repetition is played again, or has other sounds over it (*City Street*, *Disco Tree*), the end stays at the zero crossing chosen by PyMusicLooper, which can be a few milliseconds off.
 - **Exact fractions of a loop are only suggested**: *インダストリエ* repeats over 173.02 s, and its loops of 86.51 s, just as good, are not accepted.
 - Links to folders are not followed; links to files are.
 - The grid is unreliable on tracks without a clear pulse, or whose meter is ambiguous (*Dark Caverns*: the tracker changes between two readings of the rhythm).
