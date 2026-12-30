@@ -1,6 +1,6 @@
 import unittest
 
-from mx_scanner.rules import loop_length, select
+from mx_scanner.rules import found_positions, loop_id, loop_length, select
 
 RATE = 1000  # 1 sample = 1 ms
 
@@ -59,10 +59,17 @@ class RulesTests(unittest.TestCase):
         candidates = [(5000, 65000, 0.99), (15000, 75000, 0.98), (25000, 85000, 0.97)]
         self.assertEqual([c[0] for c in pick(candidates, [{"id": "mine", "start": 5400, "end": 65400}])], [15000, 25000])
 
-    def test_a_rejected_loop_does_not_come_back_but_its_neighbours_may(self):
-        candidates = [(5000, 65000, 0.99), (5400, 65400, 0.98), (25000, 85000, 0.97)]
-        rejected = {"id": "auto-5000-65000", "start": 5000, "end": 65000, "source": "auto", "status": "rejected"}
-        self.assertEqual([c[0] for c in pick(candidates, [rejected])], [5400, 25000])
+    def test_what_is_similar_to_a_rejected_loop_is_not_played(self):
+        candidates = [(5000, 65000, 0.99), (5100, 65100, 0.98), (5101, 65101, 0.98), (25000, 85000, 0.97)]
+        for status in ("rejected", "Rejected"):
+            rejected = {"id": "auto-5000-65000", "start": 5000, "end": 65000, "source": "auto", "status": status}
+            # Within 100 ms, it is the same loop. Within 2 s, somebody may prefer it, but has to say so.
+            self.assertEqual(pick(candidates, [rejected]), [(5101, 65101, "suggested"), (25000, 85000, "accepted")])
+
+    def test_the_positions_found_by_a_scan_are_in_the_id(self):
+        self.assertEqual(found_positions(loop_id(12, 345)), (12, 345))
+        for other in ("mine", "loop-1", "auto-1", "auto-1-2-3"):
+            self.assertIsNone(found_positions(other))
 
     def test_no_candidate(self):
         self.assertEqual(pick([]), [])

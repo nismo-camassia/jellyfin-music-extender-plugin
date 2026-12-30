@@ -19,13 +19,17 @@ LEFTOVER_AGE = 3600  # seconds
 # Folders created by Synology NAS: thumbnails and deleted files
 IGNORED_FOLDERS = {"@eaDir", "#recycle"}
 
-# Measured (see README.md): the libraries and the model stay loaded, the spectrograms grow with the length of the track
+# Measured (see README.md): the libraries and the model stay loaded, the spectrograms grow with the number of samples
 PROCESS_MEMORY_MB = 800
-TRACK_MEMORY_MB_PER_SECOND = 5.5
+TRACK_MEMORY_MB_PER_SECOND = 5.5  # up to 48 kHz
 
 
 class ScanError(Exception):
     """The scan cannot run at all."""
+
+
+class SharedSidecar(Exception):
+    """Writing the sidecar file of a track would hide the loops of another one."""
 
 
 class Scanner:
@@ -36,6 +40,7 @@ class Scanner:
         self.stopped = threading.Event()
         self._analyzers = []
         self._threads = []
+        self._same_sidecar = {}  # file: the other files with the same name and another extension
         self._memory = MemoryBudget(settings.memory - settings.jobs * PROCESS_MEMORY_MB)
         self._fingerprint = (f"v{ANALYSIS_VERSION} min={settings.min_score} suggest={settings.suggest_score} "
                              f"max={settings.max_loops} beats={int(settings.beats)}")
@@ -44,6 +49,8 @@ class Scanner:
         """Returns {outcome: number of files}, including "unchanged"."""
         settings = self.settings
         found, leftovers = find_files(settings.music, settings.output == "tags", self.log)
+        if settings.output != "tags":
+            found = self._one_per_sidecar(found)
         if settings.output != "none":
             remove_leftovers(leftovers)
         if not found:
@@ -74,6 +81,17 @@ class Scanner:
         deadline = time.monotonic() + 8  # "docker stop" waits 10 s
         for thread in self._threads:  # let a write in progress finish
             thread.join(max(0, deadline - time.monotonic()))
+
+    def _one_per_sidecar(self, found):
+        """song.flac and song.mp3 share one sidecar file, whose positions fit only one of them: the first one."""
+        first = {}
+        for file in found:
+            kept = first.setdefault(files.sidecar_path(file), file)
+            if kept != file:
+                self._same_sidecar.setdefault(kept, []).append(file)
+                if not self.settings.path or matches(file, self.settings.path):
+                    self.log(f"WARNING: {file} is not scanned: it has the same {files.SIDECAR_SUFFIX} file as {kept}")
+        return list(first.values())
 
     def _is_done(self, file):
         path = os.path.join(self.settings.music, file)
@@ -131,11 +149,13 @@ class Scanner:
         row, crashed, stat = {"file": file}, False, None
         try:
             stat = os.stat(path)
-            self._scan_file(path, stat, analyzer, row)
+            self._scan_file(path, stat, analyzer, row, self._same_sidecar.get(file, []))
             if self.settings.output in ("tags", "both"):
                 stat = os.stat(path)  # writing tags changes the file
         except document.UnreadableDocument as e:
             row.update(outcome="unreadable-loops", message=f"existing loops left untouched, {e}")
+        except SharedSidecar as e:
+            row.update(outcome="shared-sidecar", message=str(e))
         except Exception as e:  # noqa: BLE001 - keep going with the other files
             crashed = isinstance(e, WorkerCrash)
             expected = isinstance(e, (WorkerCrash, detect.AnalysisError, files.TagError))
@@ -145,20 +165,23 @@ class Scanner:
         row["scan_s"] = round(time.monotonic() - started, 1)
         return file, row, stat or _NO_STAT, os.path.exists(files.sidecar_path(path)), crashed
 
-    def _scan_file(self, path, stat, analyzer, row):
+    def _scan_file(self, path, stat, analyzer, row, same_sidecar):
         settings = self.settings
         rate, duration = detect.probe(path)
         row["duration_s"] = round(duration, 1)
         folder = os.path.dirname(path)
         if settings.output != "none" and not os.access(folder, os.W_OK):
             raise PermissionError(f"cannot write in {folder}")
-        self._read_existing(path, rate, rate)  # an unreadable document is reported before the long analysis
+        # What must not be overwritten or hidden is reported before the long analysis
+        sidecar, _, _ = self._read_existing(path, rate, rate)
+        if settings.output != "tags" and not (sidecar and document.protected(sidecar)):
+            self._check_not_hidden([os.path.join(settings.music, other) for other in same_sidecar])
 
-        with self._memory.reserve(TRACK_MEMORY_MB_PER_SECOND * duration):
+        with self._memory.reserve(TRACK_MEMORY_MB_PER_SECOND * duration * max(1, rate / 48000)):
             if self.stopped.is_set():
                 raise WorkerCrash("scan interrupted")
             result = analyzer.analyze(path, settings.beats, settings.timeout)
-        if _version(os.stat(path)) != _version(stat):  # e.g. it was still being copied into the library
+        if files.version(os.stat(path)) != files.version(stat):  # e.g. it was still being copied into the library
             raise detect.AnalysisError("the file changed during its analysis: the next run will scan it again")
 
         candidates = result["candidates"]
@@ -166,8 +189,7 @@ class Scanner:
         rate = result["rate"] or rate
         sidecar, tag, legacy = self._read_existing(path, rate, result["samples"])
         in_sidecar = document.protected(sidecar) if sidecar else []
-        # The plugin only looks at the legacy tags when there is no loop in the LOOPS tag.
-        in_tags = document.protected(tag) if tag and tag["loops"] else [legacy] if legacy else []
+        in_tags = document.protected_in_tags(tag, legacy)
 
         def merge(existing, inherited, beats):
             return document.merge(existing, inherited, candidates, beats, rate, settings)
@@ -181,7 +203,7 @@ class Scanner:
             files.write_sidecar(path, document.dumps(main))
         if settings.output in ("tags", "both") and os.path.splitext(path)[1].lower() in files.TAG_EXTENSIONS:
             tagged = merge(tag, in_tags or in_sidecar, None)
-            self._write_tags(path, tag, tagged)
+            self._write_tags(path, tag, tagged, stat)
             if settings.output == "tags":
                 main = tagged
         fill_row(row, main, len(in_sidecar or in_tags), candidates, rate, result["beats"])
@@ -190,17 +212,31 @@ class Scanner:
         """Returns (sidecar document, LOOPS tag document, loop of the legacy tags), each of them possibly None."""
         text = files.read_sidecar(path)
         sidecar = document.parse(text, rate) if text is not None else None
-        tags = files.read_tags(path)
-        tag = None
-        if tags.get("LOOPS", "").strip():
-            try:
-                tag = document.parse(tags["LOOPS"], rate)
-            except document.UnreadableDocument:
-                if self.settings.output in ("tags", "both"):
-                    raise
-        return sidecar, tag, document.legacy_loop(tags, rate, samples)
+        try:
+            tag, legacy = document.parse_tags(files.read_tags(path), rate, samples)
+        except document.UnreadableDocument as e:
+            # The plugin may understand it. It does not matter if the sidecar file already hides it, and nobody writes it.
+            if self.settings.output in ("tags", "both") or not (sidecar and document.protected(sidecar)):
+                raise document.UnreadableDocument(f"LOOPS tag: {e}") from e
+            tag = legacy = None
+        return sidecar, tag, legacy
 
-    def _write_tags(self, path, old, new):
+    @staticmethod
+    def _check_not_hidden(others):
+        """The plugin reads the shared sidecar file for all of them, instead of their own tags."""
+        for path in others:
+            try:
+                rate, duration = detect.probe(path)
+                hidden = document.protected_in_tags(*document.parse_tags(files.read_tags(path), rate, round(duration * rate)))
+            except document.UnreadableDocument:
+                hidden = True
+            except detect.AnalysisError:  # not an audio file for the plugin either
+                hidden = False
+            if hidden:
+                raise SharedSidecar(f"nothing written: the {files.SIDECAR_SUFFIX} file would hide the loops in the tags of "
+                                    f"{os.path.basename(path)}. Rename one of the two files, or remove these tags")
+
+    def _write_tags(self, path, old, new, stat):
         current = files.read_tags(path)
         changes = {}
         if new["loops"] and not document.same_content(new, old):
@@ -208,20 +244,23 @@ class Scanner:
         elif not new["loops"] and old:
             changes["LOOPS"] = None
 
-        # The legacy tags are only touched if a scan wrote them: they then match a detected loop of the LOOPS tag.
+        # The legacy tags are only touched if a scan wrote them: their positions are then in the id of a loop of the LOOPS
+        # tag, which stays the same when a person moves that loop.
         legacy = {name: value for name, value in current.items() if name.startswith(("LOOPSTART", "LOOP_", "LOOPLENGTH", "LOOPEND"))}
-        ours = {"LOOPSTART", "LOOPLENGTH"} == set(legacy) and any(
-            loop.get("source") == "auto" and legacy["LOOPSTART"] == str(loop["start"])
-            and legacy["LOOPLENGTH"] == str(loop["end"] - loop["start"]) for loop in (old or {"loops": []})["loops"])
-        if ours or not legacy:
+        found = [rules.found_positions(loop["id"]) for loop in old["loops"]] if old else []
+        if not legacy or legacy in [_legacy_tags(*positions) for positions in found if positions]:
             default = document.default_loop(new["loops"])
-            wanted = {
-                "LOOPSTART": str(default["start"]) if default else None,
-                "LOOPLENGTH": str(default["end"] - default["start"]) if default else None,
-            }
+            wanted = {"LOOPSTART": None, "LOOPLENGTH": None}
+            # A loop made by a person gets none: the next scan could not tell whether that person wrote them.
+            if default and rules.found_positions(default["id"]) == (default["start"], default["end"]):
+                wanted = _legacy_tags(default["start"], default["end"])
             changes.update({name: value for name, value in wanted.items() if value != current.get(name)})
         if changes:
-            files.write_tags(path, changes)
+            files.write_tags(path, changes, stat)
+
+
+def _legacy_tags(start, end):
+    return {"LOOPSTART": str(start), "LOOPLENGTH": str(end - start)}
 
 
 class _NoStat:
@@ -230,10 +269,6 @@ class _NoStat:
 
 
 _NO_STAT = _NoStat()
-
-
-def _version(stat):
-    return stat.st_size, stat.st_mtime_ns
 
 
 class MemoryBudget:
@@ -273,11 +308,7 @@ def find_files(music, tags_only, log=print):
                 leftovers.append(os.path.join(folder, name))
             elif os.path.splitext(name)[1].lower() in extensions and not name.startswith("."):
                 found.append(os.path.relpath(os.path.join(folder, name), music))
-    # Two files with the same name (song.flac, song.mp3) share one sidecar, whose positions fit only one of them.
-    unique = {}
-    for file in sorted(found):
-        unique.setdefault(files.sidecar_path(file), file)
-    return sorted(found if tags_only else unique.values()), leftovers
+    return sorted(found), leftovers
 
 
 def remove_leftovers(leftovers):
@@ -297,8 +328,8 @@ def matches(file, pattern):
 
 
 def fill_row(row, doc, kept, candidates, rate, beats):
-    detected = [loop for loop in doc["loops"] if loop.get("source") == "auto" and loop.get("status") != "rejected"]
-    accepted = sum(loop.get("status", "accepted") == "accepted" for loop in detected)
+    detected = [loop for loop in doc["loops"] if loop.get("source") == "auto" and rules.status(loop) != "rejected"]
+    accepted = sum(rules.status(loop) == "accepted" for loop in detected)
     row.update(accepted=accepted, suggested=len(detected) - accepted, kept=kept,
                outcome="accepted" if accepted else "suggested" if detected else "no-loop")
     if candidates:

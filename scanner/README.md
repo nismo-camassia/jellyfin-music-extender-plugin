@@ -54,23 +54,26 @@ The scan can be stopped at any time (Ctrl+C, `docker stop`): the next run goes o
 2. **Suggested**: any other candidate with a score of at least 0.85. The editor shows them, and nothing is played until somebody accepts one.
 3. A candidate whose start and end are both less than 2 s away from a loop already chosen is dropped, so that the 5 places offer different choices. The consistency test comes before that, on the raw candidates.
 
+Around a loop that a person rejected in the `.loops.json` file or the `LOOPS` tag, a candidate whose start and end are both less than 100 ms away is that same loop, and is dropped. Up to 2 s away, it is only suggested, whatever its score: nothing similar to what was dismissed is played before somebody accepts it.
+
 The third condition of the first rule is stricter than the rule of v1 (issue #2), and was added after looking at real results: *Dark Caverns* loops over 108.00 s, but candidates of 105.00, 105.19 and 113.99 s also score above 0.95.
 
 ## What is never changed
 
 - **Loops made, changed or rejected by a person** (`source` other than `auto`, or `status: rejected`), with all their fields. Only an `id` that the plugin cannot use (missing, invalid or used twice) is replaced, by the one the plugin was already giving. If one of them is the default, it stays the default. A candidate similar to a manual loop is not offered.
-- **Loops of the tags**: a new `.loops.json` file hides the tags, so the manual loops they hold, `LOOPSTART`/`LOOPLENGTH` included, are copied into it first. From then on, change them in the `.loops.json` file: the tags are not looked at any more. When no loop is detected, the file only holds the beats, hides nothing, and the tags are not copied.
-- **A file that cannot be understood** (invalid JSON, newer version): it is left as it is and reported as `unreadable-loops`.
-- **`LOOPSTART`/`LOOPLENGTH` tags written by another tool**, even with the `tags` output.
-- **The audio**: sidecar files do not touch it. With `tags`, a copy is tagged, its audio packets are compared with the original's, then it replaces the original. Title, cover and other tags stay. WAV files only get sidecar files.
+- **Loops of the tags**: a new `.loops.json` file hides the tags, so the manual loops they hold, `LOOPSTART`/`LOOPLENGTH` and the APE tags of MP3 files included, are copied into it first. From then on, change them in the `.loops.json` file: the tags are not looked at any more. When no loop is detected, the file only holds the beats, hides nothing, and the tags are not copied.
+- **A document that cannot be understood** (invalid JSON, newer version), in a `.loops.json` file or a `LOOPS` tag: it is left as it is and reported as `unreadable-loops`, and nothing is written for that track. The plugin is more tolerant, and may be playing its loops.
+- **The loops of another file with the same name**: `song.flac` and `song.mp3` share one `.loops.json` file. Only the first one is scanned, with a warning. If the tags of the other one hold loops made by a person, which the shared file would hide, nothing is written and the track is reported as `shared-sidecar`, unless that file already holds loops made by a person.
+- **`LOOPSTART`/`LOOPLENGTH` tags written by another tool**, even with the `tags` output. The scanner only writes them for a default loop it found itself, and removes them when a person moves that loop in the `LOOPS` tag.
+- **The audio**: sidecar files do not touch it. With `tags`, a copy is tagged, its audio packets and its other tags (title, cover…) are compared with the original's, then it replaces the original. If anything differs, or if another program saved the file since the start of its analysis, the original stays as it was and the track is reported as failed. WAV files only get sidecar files.
 
-Files are written under a temporary name then renamed, so a crash never leaves half a file. If two files only differ by their extension (`song.flac`, `song.mp3`), they share the same sidecar: only the first one is scanned.
+ID3 tags keep their version, and what mutagen would convert; only the obsolete ID3v2.2 becomes ID3v2.3. Files are written under a temporary name then renamed, so a crash never leaves half a file. A `.loops.json` file that is a link stays a link: its target is written.
 
 ## State and report
 
 The `/state` folder holds `scanner.db` (what was scanned, with which settings) and `report.tsv`, one line per track: outcome, score, position and length of the best candidate, spread of the three best lengths, tempo, duration, error message.
 
-A track is scanned again if the file or a setting of the detection changed, or if its `.loops.json` file was deleted. A track that cannot be analyzed is tried 3 times, once per run, then left alone until it changes or `MX_FORCE` is used. A folder without write permission, a full disk or a broken link is tried at every run. A track that changes during its analysis, for example because it is still being copied, is reported as failed and scanned at the next run. The exit code is not zero only if the scan itself could not run (music folder missing or read-only, another scan running, interruption). Failed tracks are counted in the summary of the run that tried them, and stay in the report.
+A track is scanned again if the file or a setting of the detection changed, or if its `.loops.json` file was deleted. A track that cannot be analyzed is tried 3 times, once per run, then left alone until it changes or `MX_FORCE` is used. A folder without write permission, a full disk, a broken link, or a track reported as `unreadable-loops` or `shared-sidecar` is tried at every run. A track that changes during its analysis, for example because it is still being copied, is reported as failed and scanned at the next run. The exit code is not zero only if the scan itself could not run (music folder missing or read-only, another scan running, interruption). Failed tracks are counted in the summary of the run that tried them, and stay in the report.
 
 ## Speed and memory
 
@@ -85,7 +88,7 @@ Measured on 14 tracks (37 minutes of FLAC, ALAC, AAC and MP3), in Docker Desktop
 
 At that speed, a library of 750 tracks and 38 hours takes **about 2 hours** on that machine (computed, not measured). A small NAS processor is several times slower: start with one album to get an idea.
 
-Memory is the real limit: each process keeps about 750 MB (libraries and model), plus **5.1 MB per second of audio** during the analysis, i.e. 1.7 GB for a track of 3 minutes and 3.4 GB for 8.5 minutes. The scanner delays a long track until enough memory is free, whatever the number of jobs. With less than 4 GB available, very long tracks may fail (`probably out of memory`) without stopping the scan.
+Memory is the real limit: each process keeps about 750 MB (libraries and model), plus **5.1 MB per second of audio** during the analysis, i.e. 1.7 GB for a track of 3 minutes and 3.4 GB for 8.5 minutes. These values are for 44.1 and 48 kHz: a track at 96 kHz needs twice as much per second. The scanner delays a long track until enough memory is free, whatever the number of jobs. With less than 4 GB available, very long tracks may fail (`probably out of memory`) without stopping the scan.
 
 ## Choice of the beat tracker
 

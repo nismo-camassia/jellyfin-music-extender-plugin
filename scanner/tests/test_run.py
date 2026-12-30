@@ -133,6 +133,21 @@ class RunTests(unittest.TestCase):
         with open(path, encoding="utf-8") as f:
             self.assertEqual(f.read(), "{ my notes")
 
+    def test_a_loops_tag_that_cannot_be_read_is_never_hidden(self):
+        text = '{"version": 1, "loops": [{"id": "mine", "start": 600, "end": 40000},]}'  # the plugin accepts the last comma
+        path = self.track("a.m4a", LOOPS=text)
+        for output in ("sidecar", "both", "tags", "none"):
+            self.assertEqual(self.scan("--output", output), ({"unchanged": 0, "unreadable-loops": 1}, []))
+            self.assertIn("LOOPS tag: invalid JSON", self.lines[-1])
+        self.assertEqual((os.listdir(self.music), files.read_tags(path)["LOOPS"]), (["a.m4a"], text))
+        # Loops written by a person in the sidecar file hide the tag already
+        with open(files.sidecar_path(path), "w", encoding="utf-8") as f:
+            f.write('{"loops": [{"id": "other", "start": 7, "end": 900}]}')
+        with mock.patch.object(rules, "DUPLICATE_DISTANCE", 0.01):
+            self.assertEqual(self.scan()[0], {"unchanged": 0, "accepted": 1})
+        self.assertEqual(self.sidecar("a")["loops"][0]["id"], "other")
+        self.assertEqual(self.scan("--output", "both")[0], {"unchanged": 0, "unreadable-loops": 1})
+
     def test_manual_loops_of_the_sidecar_and_of_the_tags_stay_the_default(self):
         self.track("legacy.flac", LOOPSTART="500", LOOPLENGTH="44100")
         self.track("json.flac", LOOPS='{"loops": [{"id": "mine", "start": 7, "end": 900}]}')
@@ -189,6 +204,45 @@ class RunTests(unittest.TestCase):
                              {"LOOPSTART": "500", "LOOPLENGTH": "44100"})
             self.assertEqual(json.loads(files.read_tags(path)["LOOPS"])["loops"][0]["start"], 500)
             self.assertNotIn("LOOPSTART", files.read_tags(other))
+
+    def test_legacy_tags_follow_the_loops_tag(self):
+        def legacy():
+            tags = files.read_tags(path)
+            return tags.get("LOOPSTART"), tags.get("LOOPLENGTH")
+
+        def change(**fields):
+            doc = json.loads(files.read_tags(path)["LOOPS"])
+            doc["loops"][0].update(fields)
+            files.write_tags(path, {"LOOPS": json.dumps(doc)})
+            self.scan("--output", "tags")
+            self.assertEqual(json.loads(files.read_tags(path)["LOOPS"])["loops"][0]["start"], fields["start"])
+
+        path = self.track("a.flac")
+        self.scan("--output", "tags")
+        self.assertEqual(legacy(), ("4410", "39690"))
+        change(source="manual", start=5000)  # a person moved the loop: the old positions must not stay
+        self.assertEqual(legacy(), (None, None))
+        change(id="mine", start=6000)
+        self.assertEqual(legacy(), (None, None))
+        files.write_tags(path, {"LOOPS": None})  # the person deleted it: it does not come back
+        self.scan("--output", "tags")
+        self.assertEqual([loop["source"] for loop in json.loads(files.read_tags(path)["LOOPS"])["loops"]], ["auto"])
+
+    def test_tags_changed_by_another_program_are_not_lost(self):
+        path = self.track("a.flac")
+        read_tags = files.read_tags
+
+        def edit(*arguments):  # just before the tags are written
+            tags = read_tags(*arguments)
+            if FakeAnalyzer.calls:
+                files.write_tags(path, {"TITLE": "New"})
+            return tags
+
+        with mock.patch.object(files, "read_tags", edit):
+            self.assertEqual(self.scan("--output", "tags")[0], {"unchanged": 0, "failed": 1})
+        self.assertIn("another program", self.lines[-1])
+        self.assertEqual((read_tags(path)["TITLE"], read_tags(path).get("LOOPS")), ("New", None))
+        self.assertEqual(self.scan("--output", "tags")[0], {"unchanged": 0, "accepted": 1})
 
     def test_both_outputs_are_the_same_without_the_beats(self):
         path = self.track("a.m4a")
@@ -247,7 +301,34 @@ class RunTests(unittest.TestCase):
     def test_two_files_with_the_same_sidecar(self):
         self.track("a.mp3")
         self.track("a.flac")
+        self.assertEqual(self.scan("--output", "tags")[1], ["a.flac", "a.mp3"])  # each one has its own tags
         self.assertEqual(self.scan()[1], ["a.flac"])
+        self.assertIn("WARNING: a.mp3 is not scanned", self.lines[0])
+        self.assertEqual(self.scan()[0], {"unchanged": 1})
+
+    def test_loops_of_a_file_with_the_same_name_are_not_hidden(self):
+        self.track("json.flac")
+        self.track("json.mp3", LOOPS='{"loops": [{"start": 7, "end": 900}]}')
+        self.track("legacy.flac")
+        audio.tone(os.path.join(self.music, "legacy.opus"), 48000, 2)
+        files.write_tags(os.path.join(self.music, "legacy.opus"), {"LOOPSTART": "500", "LOOPLENGTH": "95000"})
+        self.track("unreadable.flac")
+        self.track("unreadable.mp3", LOOPS="{,}")
+        before = sorted(os.listdir(self.music))
+        for output in ("none", "both", "sidecar", "sidecar"):  # tried at each run: the other file may have changed
+            self.assertEqual(self.scan("--output", output), ({"unchanged": 0, "shared-sidecar": 3}, []))
+        self.assertIn("legacy.opus. Rename", "\n".join(self.lines))
+        self.assertEqual(sorted(os.listdir(self.music)), before)
+        self.assertNotIn("LOOPS", files.read_tags(os.path.join(self.music, "json.flac")))
+
+        # A person already put loops in the shared file, or removed those of the tags
+        with open(os.path.join(self.music, "json.loops.json"), "w", encoding="utf-8") as f:
+            f.write('{"loops": [{"start": 7, "end": 900}]}')
+        files.write_tags(os.path.join(self.music, "legacy.opus"), {"LOOPSTART": None, "LOOPLENGTH": None})
+        with open(os.path.join(self.music, "unreadable.mp3"), "wb") as f:
+            f.write(b"not audio")
+        with mock.patch.object(rules, "DUPLICATE_DISTANCE", 0.01):
+            self.assertEqual(self.scan()[0], {"unchanged": 0, "accepted": 3})
 
     def test_path_filter(self):
         decomposed = unicodedata.normalize("NFD", "ダンス")
@@ -273,6 +354,14 @@ class RunTests(unittest.TestCase):
             with mock.patch("os.unlink", side_effect=OSError("read-only")), self.assertRaisesRegex(run.ScanError, "read-only"):
                 self.scan()
             self.assertEqual(self.scan("--output", "none")[0], {"unchanged": 0, "accepted": 1})
+
+
+    def test_a_high_sample_rate_needs_more_memory(self):
+        audio.tone(os.path.join(self.music, "a.flac"), 96000, 2)
+        audio.tone(os.path.join(self.music, "b.flac"), 32000, 2)
+        with mock.patch.object(run.MemoryBudget, "reserve", autospec=True, side_effect=run.MemoryBudget.reserve) as reserve:
+            self.scan("--jobs", "1")
+        self.assertEqual([call.args[1] for call in reserve.call_args_list], [2 * 2 * 5.5, 2 * 5.5])
 
 
 class MemoryBudgetTests(unittest.TestCase):

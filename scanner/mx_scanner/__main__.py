@@ -92,7 +92,8 @@ def main():
         counts = scanner.run()
         print(f"Report: {state.write_report()}")
         names = {"accepted": "with accepted loops", "suggested": "with suggestions only", "no-loop": "without loop",
-                 "unreadable-loops": "with unreadable existing loops, left untouched", "failed": "failed",
+                 "unreadable-loops": "with unreadable existing loops, left untouched",
+                 "shared-sidecar": "left alone for the loops of a file with the same name", "failed": "failed",
                  "unchanged": "unchanged"}
         print(f"Done in {(time.monotonic() - started) / 60:.1f} min: "
               + ", ".join(f"{counts.get(key, 0)} {name}" for key, name in names.items() if counts.get(key) or key == "failed"))

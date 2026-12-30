@@ -46,7 +46,7 @@ class State:
         if not found or found[:3] != (stat.st_size, stat.st_mtime_ns, settings):
             return False
         outcome, attempts, has_sidecar = found[3:]
-        if outcome == "unreadable-loops" or (has_sidecar and not sidecar_exists):
+        if outcome in ("unreadable-loops", "shared-sidecar") or (has_sidecar and not sidecar_exists):
             return False
         return outcome != "failed" or attempts >= MAX_ATTEMPTS
 

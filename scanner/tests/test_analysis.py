@@ -59,6 +59,15 @@ class AnalysisTests(unittest.TestCase):
         audio.tone(path, 44100, 0.05)
         self.assertEqual(self.analyzer.analyze(path, True, 300)["beats"], None)
 
+    def test_a_file_that_does_not_tell_its_length(self):
+        path = os.path.join(self.folder, "stream.flac")
+        with open(path, "wb") as f:
+            audio.subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=r=44100:d=12.5", "-f", "flac", "-"],
+                                 stdout=f, check=True)
+        rate, duration = detect.probe(path)
+        self.assertEqual(rate, 44100)
+        self.assertAlmostEqual(duration, 12.5, places=2)
+
     def test_not_audio(self):
         path = os.path.join(self.folder, "bad.flac")
         with open(path, "wb") as f:
