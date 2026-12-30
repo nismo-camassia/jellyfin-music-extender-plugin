@@ -13,6 +13,9 @@ from .worker import Analyzer, WorkerCrash
 # Bump it when the analysis changes enough to be worth scanning everything again
 ANALYSIS_VERSION = 1
 
+# Temporary files older than this were left by a scan that was killed: a write takes a few seconds
+LEFTOVER_AGE = 3600  # seconds
+
 # Folders created by Synology NAS: thumbnails and deleted files
 IGNORED_FOLDERS = {"@eaDir", "#recycle"}
 
@@ -40,10 +43,9 @@ class Scanner:
     def run(self):
         """Returns {outcome: number of files}, including "unchanged"."""
         settings = self.settings
-        found, leftovers = find_files(settings.music, settings.output == "tags")
+        found, leftovers = find_files(settings.music, settings.output == "tags", self.log)
         if settings.output != "none":
-            for file in leftovers:  # temporary files of a scan that was killed; no other scan is running now
-                os.unlink(file)
+            remove_leftovers(leftovers)
         if not found:
             raise ScanError(f"no audio file in {settings.music}: is the music folder mounted there?")
         selected = [f for f in found if matches(f, settings.path)] if settings.path else found
@@ -56,7 +58,7 @@ class Scanner:
         counts = {"unchanged": len(selected) - len(todo)}
         self.log(f"{len(selected)} files, {len(todo)} to scan, {counts['unchanged']} unchanged since the last scan")
         if todo and settings.output != "none":
-            self._check_writable(todo)
+            self._check_writable(selected)
 
         # Files whose process died (memory, most of the time) get a second chance at the end, one at a time.
         retry = self._scan_all(todo, settings.jobs, counts, may_retry=True)
@@ -69,15 +71,20 @@ class Scanner:
         self.stopped.set()
         for analyzer in self._analyzers:
             analyzer.close()
+        deadline = time.monotonic() + 8  # "docker stop" waits 10 s
         for thread in self._threads:  # let a write in progress finish
-            thread.join(8)
+            thread.join(max(0, deadline - time.monotonic()))
 
     def _is_done(self, file):
         path = os.path.join(self.settings.music, file)
-        return self.state.is_done(file, os.stat(path), self._fingerprint, os.path.exists(files.sidecar_path(path)))
+        try:
+            stat = os.stat(path)
+        except OSError:  # broken link, or file removed meanwhile: the scan of this file will report it
+            return False
+        return self.state.is_done(file, stat, self._fingerprint, os.path.exists(files.sidecar_path(path)))
 
-    def _check_writable(self, todo):
-        folders = {os.path.dirname(os.path.join(self.settings.music, f)) for f in todo}
+    def _check_writable(self, selected):
+        folders = {os.path.dirname(os.path.join(self.settings.music, f)) for f in selected}
         if not any(os.access(folder, os.W_OK) for folder in folders):
             raise ScanError(
                 f"cannot write in {self.settings.music}: it is mounted read-only, or belongs to another user than "
@@ -124,18 +131,21 @@ class Scanner:
         row, crashed, stat = {"file": file}, False, None
         try:
             stat = os.stat(path)
-            self._scan_file(path, analyzer, row)
-            stat = os.stat(path)  # writing tags changes the file
+            self._scan_file(path, stat, analyzer, row)
+            if self.settings.output in ("tags", "both"):
+                stat = os.stat(path)  # writing tags changes the file
         except document.UnreadableDocument as e:
             row.update(outcome="unreadable-loops", message=f"existing loops left untouched, {e}")
         except Exception as e:  # noqa: BLE001 - keep going with the other files
             crashed = isinstance(e, WorkerCrash)
-            expected = isinstance(e, (WorkerCrash, detect.AnalysisError))
+            expected = isinstance(e, (WorkerCrash, detect.AnalysisError, files.TagError))
+            if isinstance(e, OSError):
+                stat = None  # permissions, full disk: not the fault of the file, which every run must try again
             row.update(outcome="failed", message=str(e) if expected else f"{type(e).__name__}: {e}")
         row["scan_s"] = round(time.monotonic() - started, 1)
         return file, row, stat or _NO_STAT, os.path.exists(files.sidecar_path(path)), crashed
 
-    def _scan_file(self, path, analyzer, row):
+    def _scan_file(self, path, stat, analyzer, row):
         settings = self.settings
         rate, duration = detect.probe(path)
         row["duration_s"] = round(duration, 1)
@@ -148,6 +158,8 @@ class Scanner:
             if self.stopped.is_set():
                 raise WorkerCrash("scan interrupted")
             result = analyzer.analyze(path, settings.beats, settings.timeout)
+        if _version(os.stat(path)) != _version(stat):  # e.g. it was still being copied into the library
+            raise detect.AnalysisError("the file changed during its analysis: the next run will scan it again")
 
         candidates = result["candidates"]
         # Read again: the loops may have been edited during the analysis.
@@ -161,14 +173,18 @@ class Scanner:
             return document.merge(existing, inherited, candidates, beats, rate, settings)
 
         main = merge(sidecar, in_tags, result["beats"])
-        if settings.output in ("sidecar", "both") and main != sidecar and (sidecar or not document.is_empty(main)):
+        if in_tags and main["loops"] == in_tags and not in_sidecar:
+            # Nothing was detected: without any loop, the sidecar file does not hide the tags, and needs no copy of them.
+            main = merge(sidecar, [], result["beats"])
+        if (settings.output in ("sidecar", "both") and not document.same_content(main, sidecar)
+                and (sidecar or not document.is_empty(main))):
             files.write_sidecar(path, document.dumps(main))
         if settings.output in ("tags", "both") and os.path.splitext(path)[1].lower() in files.TAG_EXTENSIONS:
             tagged = merge(tag, in_tags or in_sidecar, None)
             self._write_tags(path, tag, tagged)
             if settings.output == "tags":
                 main = tagged
-        fill_row(row, main, candidates, rate, result["beats"])
+        fill_row(row, main, len(in_sidecar or in_tags), candidates, rate, result["beats"])
 
     def _read_existing(self, path, rate, samples):
         """Returns (sidecar document, LOOPS tag document, loop of the legacy tags), each of them possibly None."""
@@ -187,7 +203,7 @@ class Scanner:
     def _write_tags(self, path, old, new):
         current = files.read_tags(path)
         changes = {}
-        if new["loops"] and new != old:
+        if new["loops"] and not document.same_content(new, old):
             changes["LOOPS"] = document.dumps(new, indent=None)
         elif not new["loops"] and old:
             changes["LOOPS"] = None
@@ -216,6 +232,10 @@ class _NoStat:
 _NO_STAT = _NoStat()
 
 
+def _version(stat):
+    return stat.st_size, stat.st_mtime_ns
+
+
 class MemoryBudget:
     """Keeps the analyses running at the same time within the available memory, whatever the number of jobs."""
 
@@ -242,14 +262,14 @@ class MemoryBudget:
                 self._budget._changed.notify_all()
 
 
-def find_files(music, tags_only):
+def find_files(music, tags_only, log=print):
     """Returns the audio files of the library, relative to its folder and sorted, and the leftover temporary files."""
     extensions = files.TAG_EXTENSIONS if tags_only else files.EXTENSIONS
     found, leftovers = [], []
-    for folder, folders, names in os.walk(music):
+    for folder, folders, names in os.walk(music, onerror=lambda e: log(f"WARNING: folder skipped: {e}")):
         folders[:] = sorted(f for f in folders if not f.startswith(".") and f not in IGNORED_FOLDERS)
         for name in names:
-            if name.startswith(files.TEMPORARY_PREFIX):
+            if name.startswith(files.TEMPORARY_PREFIX) and name.endswith(files.TEMPORARY_SUFFIX):
                 leftovers.append(os.path.join(folder, name))
             elif os.path.splitext(name)[1].lower() in extensions and not name.startswith("."):
                 found.append(os.path.relpath(os.path.join(folder, name), music))
@@ -260,16 +280,26 @@ def find_files(music, tags_only):
     return sorted(found if tags_only else unique.values()), leftovers
 
 
+def remove_leftovers(leftovers):
+    """Another scan, with another state folder, may be writing right now: only old files are removed."""
+    for path in leftovers:
+        try:
+            if time.time() - os.stat(path).st_mtime > LEFTOVER_AGE:
+                os.unlink(path)
+        except OSError:
+            pass  # read-only folder: reported later, with a clear message
+
+
 def matches(file, pattern):
     """pattern: a file or a folder, or a pattern such as "AC-DC/*" or "*.mp3", relative to the music folder."""
     file, pattern = (unicodedata.normalize("NFC", text) for text in (file, pattern.strip("/")))
     return file == pattern or file.startswith(pattern + "/") or fnmatch.fnmatchcase(file, pattern)
 
 
-def fill_row(row, doc, candidates, rate, beats):
+def fill_row(row, doc, kept, candidates, rate, beats):
     detected = [loop for loop in doc["loops"] if loop.get("source") == "auto" and loop.get("status") != "rejected"]
     accepted = sum(loop.get("status", "accepted") == "accepted" for loop in detected)
-    row.update(accepted=accepted, suggested=len(detected) - accepted, kept=len(document.protected(doc)),
+    row.update(accepted=accepted, suggested=len(detected) - accepted, kept=kept,
                outcome="accepted" if accepted else "suggested" if detected else "no-loop")
     if candidates:
         start, end, score = candidates[0]

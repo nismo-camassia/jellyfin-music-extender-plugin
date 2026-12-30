@@ -3,6 +3,7 @@
 import argparse
 import os
 import signal
+import sqlite3
 import sys
 import time
 
@@ -60,6 +61,10 @@ def parse_settings(arguments, environ):
     settings = parser.parse_args(arguments)
     if settings.output not in ("sidecar", "tags", "both", "none"):  # argparse does not check defaults
         parser.error(f"unknown output {settings.output!r}")
+    if not (0 <= settings.min_score <= 1 and 0 <= settings.suggest_score <= 1):
+        parser.error("the scores must be between 0 and 1")
+    if min(settings.max_loops, settings.jobs, settings.memory) < 0 or not settings.timeout > 0:
+        parser.error("max-loops, jobs and memory cannot be negative, and timeout must be positive")
 
     settings.cpus = len(os.sched_getaffinity(0))
     settings.memory = settings.memory or available_memory_mb() * 8 // 10
@@ -76,8 +81,8 @@ def main():
         state = State(settings.state, settings.output)
     except AlreadyRunning:
         sys.exit("ERROR: another scan is running with the same state folder")
-    except OSError as e:
-        sys.exit(f"ERROR: cannot write in the state folder {settings.state}: {e}")
+    except (OSError, sqlite3.Error) as e:
+        sys.exit(f"ERROR: cannot use the state folder {settings.state}: {e}")
 
     signal.signal(signal.SIGTERM, signal.default_int_handler)  # "docker stop" ends like Ctrl+C
     scanner = Scanner(settings, state)
@@ -93,6 +98,9 @@ def main():
               + ", ".join(f"{counts.get(key, 0)} {name}" for key, name in names.items() if counts.get(key) or key == "failed"))
     except ScanError as e:
         code = f"ERROR: {e}"
+    except (OSError, sqlite3.Error) as e:  # e.g. the disk of the state folder is full
+        scanner.stop()
+        code = f"ERROR: the scan stopped, the next run goes on from here: {type(e).__name__}: {e}"
     except KeyboardInterrupt:
         scanner.stop()
         state.write_report()

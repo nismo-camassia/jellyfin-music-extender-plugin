@@ -24,21 +24,42 @@ def parse(text, rate):
     if doc.get("version", VERSION) != VERSION:
         raise UnreadableDocument(f"unknown document version {doc['version']}")
     doc_rate = doc.get("sampleRate") or rate
+    if type(doc_rate) is not int or doc_rate < 0:
+        raise UnreadableDocument(f"unexpected sample rate {doc_rate!r}")
     beats = doc.get("beats")
     try:
-        doc["loops"] = [_normalize(loop, index, rate / doc_rate) for index, loop in enumerate(doc["loops"], 1)]
+        doc["loops"] = _with_ids([_rescale_loop(loop, rate / doc_rate) for loop in doc["loops"]])
         if beats:
             beats["positions"] = [_rescale(p, rate / doc_rate) for p in beats["positions"]]
     except (KeyError, TypeError, AttributeError) as e:
         raise UnreadableDocument(f"unexpected loop or beats: {e!r}") from e
-    doc["sampleRate"] = rate
+    doc.update(version=VERSION, sampleRate=rate)
     return doc
 
 
-def _normalize(loop, index, scale):
-    # The reader names a loop without id after its place in the list, which may change here: write that name down.
-    return {**loop, "id": loop.get("id") or f"loop-{index}",
-            "start": _rescale(loop["start"], scale), "end": _rescale(loop["end"], scale)}
+def _rescale_loop(loop, scale):
+    return {**loop, "start": _rescale(loop["start"], scale), "end": _rescale(loop["end"], scale)}
+
+
+def _with_ids(loops):
+    """Writes down the ids the plugin generates for the loops whose own id is missing, invalid or used twice.
+
+    They depend on the place of the loop in the list, which may change here, and edits made in Jellyfin refer to them.
+    """
+    def is_valid(loop_id):
+        return bool(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", loop_id or ""))
+
+    written = {loop.get("id") for loop in loops if is_valid(loop.get("id"))}
+    used, result = set(), []
+    for number, loop in enumerate(loops, 1):
+        loop_id = loop.get("id")
+        if not is_valid(loop_id) or loop_id in used:
+            while f"loop-{number}" in written | used:
+                number += 1
+            loop_id = f"loop-{number}"
+        used.add(loop_id)
+        result.append({**loop, "id": loop_id})
+    return result
 
 
 def _rescale(position, scale):
@@ -104,6 +125,11 @@ def merge(existing, inherited, candidates, beats, rate, settings):
         doc["beats"] = beats
     doc.update((key, value) for key, value in old.items() if key not in doc)
     return doc
+
+
+def same_content(doc, other):
+    """True if writing doc in place of other would only change the name or version of the tool that wrote it."""
+    return other is not None and {**doc, "generator": None} == {**other, "generator": None}
 
 
 def is_empty(doc):

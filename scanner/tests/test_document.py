@@ -94,7 +94,8 @@ class ParseTests(unittest.TestCase):
     def test_unreadable_documents(self):
         for text in ("", "{not json", "[]", "{}", '{"version": 2, "loops": []}', '{"loops": {}}', '{"loops": [1]}',
                      '{"loops": [{"start": 1}]}', '{"loops": [{"start": 1.5, "end": 3}]}',
-                     '{"loops": [{"start": "1", "end": 3}]}', '// comment\n{"loops": []}', b"\xff\xfe\xfa"):
+                     '{"loops": [{"start": "1", "end": 3}]}', '{"loops": [{"id": 5, "start": 1, "end": 3}]}',
+                     '{"sampleRate": -44100, "loops": []}', '{"sampleRate": "44100", "loops": []}', '// comment\n{"loops": []}', b"\xff\xfe\xfa"):
             with self.subTest(text), self.assertRaises(document.UnreadableDocument):
                 document.parse(text, RATE)
 
@@ -106,6 +107,11 @@ class ParseTests(unittest.TestCase):
                     beats={"tempo": 120, "positions": [0, 22050]})
         self.assertEqual((doc["sampleRate"], doc["loops"][0]["start"], doc["loops"][0]["end"]), (48000, 48000, 96000))
         self.assertEqual(doc["beats"]["positions"], [0, 24000])
+
+    def test_ids_are_those_the_plugin_generates(self):
+        loops = [{"id": id_, "start": 1, "end": 2} for id_ in ("a", "not valid", None, "a", "loop-3", "", "x" * 65)]
+        self.assertEqual([loop["id"] for loop in parse(loops)["loops"]],
+                         ["a", "loop-2", "loop-4", "loop-5", "loop-3", "loop-6", "loop-7"])
 
     def test_lists_of_numbers_are_written_on_one_line(self):
         doc = merge(beats=BEATS)

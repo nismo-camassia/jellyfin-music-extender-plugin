@@ -16,6 +16,11 @@ class AlreadyRunning(Exception):
     pass
 
 
+def _key(path):
+    """The path as text for the database: the bytes of a name that is not valid UTF-8 are written like \\udce9."""
+    return path.encode("utf-8", "backslashreplace").decode()
+
+
 class State:
     """One row per file and output mode, so that a dry run never hides a file from a real one."""
 
@@ -37,7 +42,7 @@ class State:
         """True if the file was scanned with these settings and has not changed. Failures are tried 3 times."""
         found = self._db.execute(
             "SELECT size, mtime_ns, settings, outcome, attempts, has_sidecar FROM files WHERE path = ? AND output = ?",
-            (path, self._output)).fetchone()
+            (_key(path), self._output)).fetchone()
         if not found or found[:3] != (stat.st_size, stat.st_mtime_ns, settings):
             return False
         outcome, attempts, has_sidecar = found[3:]
@@ -51,14 +56,16 @@ class State:
                 """INSERT INTO files (path, output, size, mtime_ns, settings, outcome, attempts, has_sidecar, row)
                 VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
                 ON CONFLICT (path, output) DO UPDATE SET
-                    attempts = CASE WHEN (size, mtime_ns, settings) = (excluded.size, excluded.mtime_ns, excluded.settings)
+                    attempts = CASE WHEN (size, mtime_ns, settings, outcome)
+                        = (excluded.size, excluded.mtime_ns, excluded.settings, excluded.outcome)
                         THEN attempts + 1 ELSE 1 END,
                     size = excluded.size, mtime_ns = excluded.mtime_ns, settings = excluded.settings,
                     outcome = excluded.outcome, has_sidecar = excluded.has_sidecar, row = excluded.row,
                     scanned_at = CURRENT_TIMESTAMP""",
-                (path, self._output, stat.st_size, stat.st_mtime_ns, settings, row["outcome"], has_sidecar, json.dumps(row)))
+                (_key(path), self._output, stat.st_size, stat.st_mtime_ns, settings, row["outcome"], has_sidecar, json.dumps(row)))
 
     def forget_missing(self, existing):
+        existing = {_key(path) for path in existing}
         known = [p for p, in self._db.execute("SELECT path FROM files WHERE output = ?", (self._output,))]
         with self._db:
             self._db.executemany("DELETE FROM files WHERE path = ? AND output = ?",
@@ -67,7 +74,7 @@ class State:
     def write_report(self):
         rows = self._db.execute("SELECT row FROM files WHERE output = ? ORDER BY path", (self._output,)).fetchall()
         path = os.path.join(self._folder, "report.tsv")
-        with open(path + ".tmp", "w", encoding="utf-8", newline="") as f:
+        with open(path + ".tmp", "w", encoding="utf-8", errors="backslashreplace", newline="") as f:
             writer = csv.DictWriter(f, REPORT_COLUMNS, delimiter="\t", restval="", lineterminator="\n",
                                     quoting=csv.QUOTE_NONE, quotechar=None, escapechar="\\")
             writer.writeheader()

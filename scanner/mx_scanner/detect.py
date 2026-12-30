@@ -23,7 +23,7 @@ def probe(path):
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate:format=duration",
          "-of", "json", path],
-        capture_output=True, text=True, errors="replace")
+        capture_output=True, text=True, errors="replace", timeout=300)
     try:
         info = json.loads(out.stdout)
         return int(info["streams"][0]["sample_rate"]), float(info["format"]["duration"])

@@ -50,6 +50,21 @@ class StateTests(unittest.TestCase):
         self.assertTrue(self.state.is_done("a.mp3", stat(), "s1", False))
         self.assertFalse(self.state.is_done("a.mp3", stat(mtime=21), "s1", False))
 
+    def test_only_failures_count_as_attempts(self):
+        for _ in range(3):
+            self.record("no-loop", has_sidecar=False)
+        self.record("failed", has_sidecar=False)
+        self.assertFalse(self.state.is_done("a.mp3", stat(), "s1", False))
+
+    def test_a_name_that_is_not_valid_utf8(self):
+        path = os.fsdecode(b"caf\xe9.mp3")
+        self.record(path=path)
+        self.state.forget_missing({path})
+        self.assertTrue(self.state.is_done(path, stat(), "s1", True))
+        self.state.write_report()
+        with open(os.path.join(self.folder, "report.tsv"), encoding="utf-8") as f:
+            self.assertIn("caf\\udce9.mp3\taccepted", f.read().replace("\\\\", "\\"))
+
     def test_an_unreadable_sidecar_is_looked_at_again(self):
         self.record("unreadable-loops")
         self.assertFalse(self.state.is_done("a.mp3", stat(), "s1", True))

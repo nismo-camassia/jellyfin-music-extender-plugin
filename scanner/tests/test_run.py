@@ -147,6 +147,20 @@ class RunTests(unittest.TestCase):
         for name in ("legacy", "json", "sidecar"):
             self.assertEqual([loop.get("default") for loop in self.sidecar(name)["loops"][1:]], [None], name)
 
+    def test_nothing_is_rewritten_when_nothing_is_detected(self):
+        FakeAnalyzer.results = {"mine.mp3": [[]], "legacy.flac": [[]]}
+        path, text = files.sidecar_path(self.track("mine.mp3")), '{"loops": [{"start": 7, "end": 900}]}'
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        self.track("legacy.flac", LOOPSTART="500", LOOPLENGTH="44100")
+        self.scan("--beats", "0")
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), text)
+        self.assertFalse(os.path.exists(os.path.join(self.music, "legacy.loops.json")))
+        # A sidecar file without loops does not hide the tags: no copy, which would not follow their changes.
+        self.scan()
+        self.assertEqual((self.sidecar("legacy")["loops"], self.sidecar("legacy")["beats"]), ([], BEATS))
+
     def test_tags(self):
         paths = [self.track("a" + extension) for extension in (".flac", ".mp3", ".m4a", ".ogg")]
         self.track("wav.wav")
@@ -187,10 +201,48 @@ class RunTests(unittest.TestCase):
         self.track("Album/a.mp3")
         leftover = os.path.join(self.music, "Album", files.TEMPORARY_PREFIX + "x.tmp")
         open(leftover, "w").close()
+        self.scan()
+        self.assertTrue(os.path.exists(leftover))  # recent: maybe another scan is writing it
+        os.utime(leftover, (1, 1))
         self.scan("--output", "none")
         self.assertTrue(os.path.exists(leftover))
         self.scan()
         self.assertEqual(sorted(os.listdir(os.path.dirname(leftover))), ["a.loops.json", "a.mp3"])
+
+    def test_broken_links_and_odd_names_do_not_stop_the_run(self):
+        self.track("a.mp3")
+        os.symlink("nowhere", os.path.join(self.music, "b.mp3"))
+        name = os.fsdecode(b"caf\xe9")
+        os.rename(self.track("c.mp3"), os.path.join(self.music, name + ".mp3"))
+        self.assertEqual(self.scan(), ({"unchanged": 0, "accepted": 2, "failed": 1}, ["a.mp3", name + ".mp3"]))
+        self.assertEqual(len(self.sidecar(name)["loops"]), 1)
+        self.assertEqual(self.scan(), ({"unchanged": 2, "failed": 1}, []))
+
+    def test_a_file_changed_during_its_analysis_is_scanned_again(self):
+        path = self.track("a.mp3")
+
+        class Copying(FakeAnalyzer):
+            def analyze(self, *arguments):
+                result = super().analyze(*arguments)
+                os.utime(path, (5, 5))
+                return result
+
+        for output in ("sidecar", "tags"):
+            os.utime(path, (4, 4))
+            with mock.patch.object(run, "Analyzer", Copying):
+                self.assertEqual(self.scan("--output", output)[0], {"unchanged": 0, "failed": 1})
+            self.assertEqual((os.listdir(self.music), files.read_tags(path).get("LOOPS")), (["a.mp3"], None))
+        self.assertEqual(self.scan()[0], {"unchanged": 0, "accepted": 1})
+
+    def test_one_folder_that_is_not_writable(self):
+        self.track("no/a.mp3")
+        self.track("yes/b.mp3")
+        access = os.access
+        with mock.patch("os.access", lambda path, mode: not path.endswith("/no") and access(path, mode)):
+            self.assertEqual(self.scan(), ({"unchanged": 0, "accepted": 1, "failed": 1}, ["b.mp3"]))
+            for _ in range(4):  # not an error of the run, even when nothing else is left to do
+                self.assertEqual(self.scan(), ({"unchanged": 1, "failed": 1}, []))
+        self.assertEqual(self.scan(), ({"unchanged": 1, "accepted": 1}, ["a.mp3"]))  # the permissions were fixed
 
     def test_two_files_with_the_same_sidecar(self):
         self.track("a.mp3")
@@ -215,6 +267,11 @@ class RunTests(unittest.TestCase):
         with mock.patch("os.access", return_value=False):
             with self.assertRaisesRegex(run.ScanError, "read-only"):
                 self.scan()
+            leftover = os.path.join(self.music, files.TEMPORARY_PREFIX + "x" + files.TEMPORARY_SUFFIX)
+            open(leftover, "w").close()
+            os.utime(leftover, (1, 1))
+            with mock.patch("os.unlink", side_effect=OSError("read-only")), self.assertRaisesRegex(run.ScanError, "read-only"):
+                self.scan()
             self.assertEqual(self.scan("--output", "none")[0], {"unchanged": 0, "accepted": 1})
 
 
@@ -234,7 +291,8 @@ class SettingsTests(unittest.TestCase):
                                                     "MX_MIN_SCORE": "0.9"})
         self.assertEqual((settings.jobs, settings.output, settings.force, settings.beats, settings.min_score),
                          (3, "both", True, True, 0.9))
-        for bad in ({"MX_OUTPUT": "disk"}, {"MX_FORCE": "maybe"}, {"MX_JOBS": "x"}):
+        for bad in ({"MX_OUTPUT": "disk"}, {"MX_FORCE": "maybe"}, {"MX_JOBS": "x"}, {"MX_JOBS": "-1"}, {"MX_MIN_SCORE": "95"},
+                    {"MX_TIMEOUT": "0"}, {"MX_MAX_LOOPS": "-1"}):
             with self.subTest(bad), self.assertRaises(SystemExit), mock.patch("sys.stderr"):
                 parse_settings([], bad)
 
