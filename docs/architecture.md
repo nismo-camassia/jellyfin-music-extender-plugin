@@ -1,6 +1,6 @@
 # Code architecture
 
-This document describes the state of v1: the data format (#3), storage and API (#4), indexing (#5) and the first version of the web player (#7). Automatic detection (#6) and the editor (#8) will come next.
+This document describes the state of v1: the data format (#3), storage and API (#4), indexing (#5), the first version of the web player (#7) and the loop editor (#8). Automatic detection (#6) will come next.
 
 ## Overview
 
@@ -8,7 +8,7 @@ This document describes the state of v1: the data format (#3), storage and API (
                       ┌─────────────────────────── Plugin (Jellyfin.Plugin.MusicExtender) ───────────────────────────┐
                       │                                                                                              │
  jellyfin-web ──HTTP──┼─► Api/LoopsController ──┐                                                                    │
- (Web/client.js, #7)  │                          ├─► LoopIndexer ──► Formats/LoopFileReader ──► audio file (read only) │
+ (Web/, #7 and #8)     │                          ├─► LoopIndexer ──► Formats/LoopFileReader ──► audio file (read only) │
  Dashboard ───────────┼─► Tasks/IndexLoopsTask ──┘        │               ├─ LoopDocument   (LOOPS tag, .loops.json)  │
  (scheduled tasks)    │                                   │               └─ LegacyLoopTags (LOOPSTART/LOOPLENGTH…)    │
                       │                                   ▼                                                          │
@@ -93,7 +93,7 @@ Both the API and the scheduled task go through it.
 | PUT | `/MusicExtender/Items/{itemId}/Loops/{loopId}` | **loop editor** | Create or replace a loop (in Jellyfin only). Returns the loops of the track. |
 | DELETE | `/MusicExtender/Items/{itemId}/Loops/{loopId}` | **loop editor** | Delete a loop created in Jellyfin; the loop of the file it replaced is back. Returns `409` for a loop from the file. |
 
-Each loop is returned **in samples, seconds and Jellyfin ticks** (the 100 ns unit of playback positions), with the sample rate of the file, so the web player has no conversion to do. Loops of **every status** are returned: a player must only play those whose `Status` is `accepted`, one of which has `IsDefault`. `HasBeats` tells whether the beats can be asked for.
+Each loop is returned **in samples, seconds and Jellyfin ticks** (the 100 ns unit of playback positions), with the sample rate of the file, so the web player has no conversion to do. Loops of **every status** are returned: a player must only play those whose `Status` is `accepted`, one of which has `IsDefault`. `HasBeats` tells whether the beats can be asked for. `OverridesFile` is true for a loop saved in Jellyfin that takes the place of one of the file: deleting it brings that one back, otherwise the loop is lost.
 
 The body of a `PUT` is `{ "Name", "Start", "End", "XfadeMs", "IsDefault", "Status" }`. `Status` is `accepted` (when missing) or `rejected`; `suggested` is refused with `400`, and so is a rejected loop marked as default. Validating a suggested loop means saving it, under the same id, as accepted.
 
@@ -103,7 +103,7 @@ Access is checked by `ILibraryManager.GetItemById<Audio>(id, userId)`, which app
 
 If the database cannot be used, the API answers `503` (`LoopStoreErrorsAttribute.cs`).
 
-### `Web/`: the web player (#7)
+### `Web/`: the web player (#7) and the loop editor (#8)
 | File | Role |
 |---|---|
 | `ScriptInjectionStartupFilter.cs` | Puts `ScriptInjectionMiddleware` at the start of Jellyfin's HTTP pipeline (an ASP.NET Core `IStartupFilter`, registered by `PluginServiceRegistrator`). |
@@ -111,20 +111,40 @@ If the database cannot be used, the API answers `503` (`LoopStoreErrorsAttribute
 | `IndexHtmlInjector.cs` | The insertion itself, a pure function (idempotent, tested). |
 | `WebFiles.cs` | The files of the web part: every `.js`, `.css` and `.txt` (licenses) file of the `Web` folder and its subfolders is embedded in the DLL by the `.csproj`. A request is only looked up in this list, so no other path can be served. |
 | `ClientScriptController.cs` | `GET /MusicExtender/client.js`, `GET /MusicExtender/Assets/{path}` (any file of the web part, e.g. `Assets/vendor/library.js`), both anonymous, and `GET /MusicExtender/ClientSettings` (the configured default duration, and `CanEditLoops` for the user who asks). |
-| `client.js` | The script loaded by `index.html`. |
+| `client.js` | The script loaded by `index.html`: the button, its menu, the loop engine. It loads the files below when the editor is opened, not before. |
+| `editor.js` | The editor: the dialog, its two views, and what is sent to the API. |
+| `editor-core.js` | Its calculations, without page nor audio: times, beats, moves of the markers, what a preview plays, waveform columns, JSON documents. Tested with Node. |
+| `editor-audio.js` | Its sound: loading of a track, and the Web Audio player. |
+| `editor-wave.js` | Its waveforms and their gestures, drawn on canvases. |
+| `editor-strings.js`, `editor.css` | Its texts (English and French) and style. |
 
 **Adding a file** to the web part: put it in `Web/`, nothing else to declare. Its URL takes `?v=<version>`, a hash of all the files that `client.js` receives in its own URL: with the current version it is cached for a week, otherwise it is checked at each use (`ETag`).
 
 **Why a middleware?** The web client files on disk are not modified, so the plugin needs neither write access to `/jellyfin/jellyfin-web` nor a third-party plugin (File Transformation…), and a Jellyfin update does not lose the script.
 
 **How `client.js` works.** jellyfin-web does not expose its playback manager, so the script works on what is visible from outside:
-- **The button**: a `MutationObserver` adds it right after `.toggleRepeatButton` in `.nowPlayingBar`. Its menu offers *Off*, 5, 10, 15, 20, 30, 60 min (plus the configured default). The choice is kept in `localStorage` and applies to every track that has a loop, until it is turned off.
+- **The button**: a `MutationObserver` adds it right after `.toggleRepeatButton` in `.nowPlayingBar`, and in the full screen player, since Jellyfin hides most buttons of the bar on a phone. Its menu offers *Off*, 5, 10, 15, 20, 30, 60 min (plus the configured default). The choice is kept in `localStorage` and applies to every track that has a loop, until it is turned off.
 - **The current track**: media events (`timeupdate`, `seeked`, `pause`, `emptied`) do not bubble but go through the capture phase, so one listener on `document` follows the `<audio class="mediaPlayerAudio">` element of the HTML audio player. The item id cannot always be read from its URL: Firefox often plays a `blob:` URL (hls.js when transcoding, or a file downloaded beforehand). So the script wraps the playback report methods of the `ApiClient` class (`reportPlaybackStart`/`Progress`/`Stopped`, which carry `ItemId`) and uses the `/Audio/{id}/…` URL only when present. Between a source change (`loadstart`/`emptied`) and the next report, the track is unknown and the engine does nothing. The loops come from `GET /MusicExtender/Items/{id}/Loops`, cached per track. Only accepted loops are considered: the default one is used.
 - **The engine**: it counts the time actually listened to on the track (seeks and jumps are not counted). When playback reaches the loop end, it jumps back to the loop start if *listened + outro + half a loop < target*, i.e. it picks the number of laps whose total is closest to the target. Afterwards the end of the track plays and the queue goes on as usual. The jump is scheduled with a timer from the last `timeupdate` (which only fires every ~250 ms), then corrected in a loop; in practice it lands 1–2 ms before the loop end, and the overshoot is carried over to the loop start.
 - **Language**: the interface follows the display language of Jellyfin, which jellyfin-web puts in `<html lang>` (English by default, French).
 - `window.MusicExtender.state()` shows the engine state in the browser console.
 
 **Known limits** (to be measured in #9): the jump is a seek of the `<audio>` element, so the seam may be audible depending on the browser and the format (in Firefox, a short cut on the first lap only, probably while the loop start is fetched: preloading it is a lead); `xfadeMs` is not applied yet; transcoded playback (progressive, not HLS) may not seek precisely; the progress bar still shows the original track length.
+
+#### The loop editor (#8)
+
+"Customize…" in the menu opens a dialog on the track being played. Its first view lists the loops, grouped by status, with a tick on the one that is or would be played. The second one edits a loop. Users who may not edit loops can open both, listen and move the markers, but not save.
+
+- **Positions are whole numbers of samples** from the server to the server. Times are only shown and typed; a typed time is never snapped to the beats. The markers stay at least 1 s apart, since the player ignores shorter loops.
+- **Audio**: the track is asked to Jellyfin as FLAC (`/Audio/{id}/stream.flac?audioCodec=flac`), decoded by ffmpeg like in the scanner, so that samples have the same numbers everywhere. Browsers cannot decode every format anyway (ALAC). The `AudioContext` has the sample rate of the file, so nothing is resampled. The result was compared with ffmpeg, sample by sample, in Chromium and Firefox: FLAC (44.1 and 96 kHz), ALAC, MP3, AAC, Opus and Vorbis. If this request fails, the browser decodes the original file, and a line warns that positions may be slightly off.
+- **Memory**: a decoded track takes 4 bytes per sample and channel, about 170 MB for 8 minutes. It is freed when the dialog closes. At 44.1 kHz, tracks over about 33 minutes are loaded in mono.
+- **Previews** are scheduled with the Web Audio API and jump from one sample to another without a gap. **The player itself still seeks in an `<audio>` element** (see the known limits above): a loop that is perfect in the editor can have a short cut there. The player is paused during a preview, and goes on when the dialog closes.
+- **Saving** goes through the API above. *Approve* saves a suggested or rejected loop under its own id, as accepted. *Reject* saves it as rejected. *Restore* and *Undo the edits* delete what was saved in Jellyfin: the loop of the file is back as it was, without the positions changed since. *Delete* is only offered for a loop that exists nowhere else.
+- After each change, `client.js` receives the new loops and uses them at once, without starting its listening time again.
+- **JSON**: the export is a document of the [loop format](loop-format.md) with one loop. An import only fills the editor, after a conversion if it has another sample rate, and nothing is saved until asked.
+- **The back button** goes from the editor to the list, then closes the dialog, like the dialogs of jellyfin-web.
+
+**Why not wavesurfer.js?** It scrolls an element as wide as the zoomed track. A marker close to the start or the end of the track, which is common for loops, cannot be centred in it, and once zoomed to the samples, that element can be wider than Firefox allows. `editor-wave.js` only draws what is visible. So no library is shipped.
 
 ### `Tasks/IndexLoopsTask.cs`: the scheduled task (#5)
 "Index loop points", in the "Music Extender" category of the dashboard. It runs at server startup and every 12 hours, and calls `LoopIndexer.IndexAllAsync`.
@@ -170,13 +190,14 @@ dotnet test
 - `SqliteLoopStoreTests`: persistence, edits and indexing at the same time, damaged and later databases, import of `loops.json`.
 - `LoopIndexerTests`: incremental reading, detection of a new sidecar file, re-attachment by path, database loops kept, files read again when needed.
 - `LoopsControllerTests`: who may edit, validation of the input, statuses, beats, error codes.
+- `tests/web`: the calculations of the loop editor, with the test runner of Node and no package: `node --test tests/web/*.test.js`.
 - `WebFilesTests` and `WebInjectionTests`: which files are served and how they are cached; insertion of the script into `index.html`, which requests are affected, the middleware (uncompressed page, validators dropped, other responses unchanged).
 
 ### On a real server (`tests/e2e`)
-`setup.py` starts a disposable Jellyfin 12.4 in Docker (`mx-e2e-jellyfin`, port 8097) with the plugin built from the sources, an administrator, a user allowed to edit loops, one who is not, and tracks covering each case of the loop format. `check_api.sh` then calls every route as each user, and checks what survives a restart, an import and an unusable database. How to run them is in the [README](../README.md#tests).
+`setup.py` starts a disposable Jellyfin 12.4 in Docker (`mx-e2e-jellyfin`, port 8097) with the plugin built from the sources, an administrator, a user allowed to edit loops, one who is not, and tracks covering each case of the loop format. `check_api.sh` then calls every route as each user, and checks what survives a restart, an import and an unusable database. `check_editor.sh` uses the loop editor in Chromium and Firefox, with Playwright: gestures, keyboard, a phone, what is saved, a slow server, and the sound, compared with ffmpeg and recorded around the jump. How to run them is in the [README](../README.md#tests).
 
 ## What remains for v1
-- **#7, the web player**: the first version is done (button, menu, loop engine). Still to do: crossfade (`xfadeMs`), the full-screen player's button, and a more precise engine if #9 shows that seeking is not good enough (e.g. Web Audio).
+- **#7, the web player**: the first version is done (button, menu, loop engine). Still to do: crossfade (`xfadeMs`), and a more precise engine if #9 shows that seeking is not good enough (e.g. Web Audio).
 - **#9, the browser test**, before freezing the loop engine.
 - The points of #4 not handled yet: an identity more robust than the path (audio fingerprint, MusicBrainz ID).
 - Running the indexing automatically after a library scan (#5).

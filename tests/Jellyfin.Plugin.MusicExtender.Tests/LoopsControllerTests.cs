@@ -84,6 +84,7 @@ public sealed class LoopsControllerTests : IDisposable
         Assert.Equal(["loop-1", "mine"], track.Loops.Select(l => l.Id));
         var mine = track.Loops[1];
         Assert.Equal(("accepted", "manual", "database", true), (mine.Status, mine.Source, mine.Origin, mine.IsDefault));
+        Assert.False(mine.OverridesFile);
         Assert.False(track.Loops[0].IsDefault);
     }
 
@@ -92,11 +93,13 @@ public sealed class LoopsControllerTests : IDisposable
     {
         var rejected = Assert.Single(Put("loop-1", new LoopInput { Start = 44100, End = 132300, Status = "rejected" }).Loops);
         Assert.Equal(("rejected", "database", false), (rejected.Status, rejected.Origin, rejected.IsDefault));
+        Assert.True(rejected.OverridesFile);
 
         Assert.IsType<NoContentResult>(_controller.DeleteLoop(_item.Id, "loop-1"));
 
         var restored = Assert.Single(_controller.GetLoops(_item.Id).Value!.Loops);
         Assert.Equal(("accepted", "file", true), (restored.Status, restored.Origin, restored.IsDefault));
+        Assert.False(restored.OverridesFile);
         Assert.IsType<ConflictObjectResult>(_controller.DeleteLoop(_item.Id, "loop-1"));
         Assert.IsType<NotFoundResult>(_controller.DeleteLoop(_item.Id, "unknown"));
     }
