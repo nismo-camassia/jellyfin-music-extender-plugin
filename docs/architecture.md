@@ -132,6 +132,22 @@ If the database cannot be used, the API answers `503` (`LoopStoreErrorsAttribute
 ### `PluginServiceRegistrator.cs`
 It registers the services in Jellyfin: `ILoopStore` (a single one for the whole server, in Jellyfin's data folder; the file is opened on first use), `LoopIndexer` and the `IStartupFilter` of the web player. Jellyfin discovers the controllers and the task automatically.
 
+## The scanner (`scanner/`)
+
+A separate container image, in Python, that finds the loops and the beats of a library and writes them in `.loops.json` files or tags (#6). The plugin and the scanner only share the [file format](loop-format.md): the scanner knows nothing about Jellyfin, and never writes in the plugin's storage. Usage, detection rules and measurements are in its [README](../scanner/README.md).
+
+| File (`mx_scanner/`) | Role |
+|---|---|
+| `__main__.py` | Command line and environment variables, summary, exit code. |
+| `run.py` | The scan: which files, how many at the same time, within which memory, and what is done with each result. |
+| `worker.py` | The analysis process: a crash, a hang or a lack of memory only loses one file. |
+| `detect.py` | The analysis: ffmpeg decodes, PyMusicLooper finds the loops, beat_this the beats. |
+| `rules.py` | Which candidates are accepted, suggested or dropped. No audio, no file. |
+| `beats.py` | From the raw beats to a precise grid. |
+| `document.py` | The loop document: reading, merging with what a person did, writing. |
+| `files.py` | Sidecar files and tags, written atomically. |
+| `state.py` | What was already scanned, and the report. |
+
 ## Dependencies
 
 | Library | Use | Shipped with the plugin? |
