@@ -77,13 +77,15 @@ class StateTests(unittest.TestCase):
         self.record(path="b \"q\" [1].mp3", best_score=0.99)
         self.record("failed", path="音\t楽.mp3", message="two\nlines")
         self.record(path="gone.mp3")
-        self.state.forget_missing({"b \"q\" [1].mp3", "音\t楽.mp3"})
+        self.record(path="c  two  spaces.mp3")
+        self.state.forget_missing({"b \"q\" [1].mp3", "音\t楽.mp3", "c  two  spaces.mp3"})
         self.state.write_report()
         with open(os.path.join(self.folder, "report.tsv"), encoding="utf-8") as f:
             lines = [line.rstrip("\n").split("\t") for line in f]
-        self.assertEqual([len(line) for line in lines], [15, 15, 15])
+        self.assertEqual([len(line) for line in lines], [15, 15, 15, 15])
         self.assertEqual((lines[1][0], lines[1][5]), ("b \"q\" [1].mp3", "0.99"))
-        self.assertEqual((lines[2][0], lines[2][1], lines[2][-1]), ("音 楽.mp3", "failed", "two lines"))
+        self.assertEqual(lines[2][0], "c  two  spaces.mp3")
+        self.assertEqual((lines[3][0], lines[3][1], lines[3][-1]), ("音 楽.mp3", "failed", "two lines"))
 
 
 if __name__ == "__main__":

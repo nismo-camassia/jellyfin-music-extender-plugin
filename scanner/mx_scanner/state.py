@@ -4,6 +4,7 @@ import csv
 import fcntl
 import json
 import os
+import re
 import sqlite3
 
 MAX_ATTEMPTS = 3
@@ -79,7 +80,8 @@ class State:
                                     quoting=csv.QUOTE_NONE, quotechar=None, escapechar="\\")
             writer.writeheader()
             for row, in rows:
-                writer.writerow({k: " ".join(v.split()) if isinstance(v, str) else v for k, v in json.loads(row).items()})
+                # Only what would break the table: the file names must stay the real ones, double spaces included.
+                writer.writerow({k: re.sub(r"[\t\r\n]+", " ", v) if isinstance(v, str) else v for k, v in json.loads(row).items()})
         os.replace(path + ".tmp", path)
         return path
 
