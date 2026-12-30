@@ -290,7 +290,7 @@ def write_env(items):
 def main():
     if "--reset" in sys.argv[1:]:
         subprocess.run(["docker", "rm", "-f", CONTAINER], capture_output=True, check=False)
-        for folder in ("config", "cache", "music", "private"):
+        for folder in ("config", "cache", "music", "private", "reference"):
             shutil.rmtree(E2E / folder, ignore_errors=True)
     for folder in ("config", "cache", "plugin"):
         (E2E / folder).mkdir(parents=True, exist_ok=True)
