@@ -8,6 +8,9 @@ from . import NAME, __version__, rules
 
 VERSION = 1
 
+_FIELDS = ["version", "sampleRate", "generator", "loops", "beats",
+           "id", "name", "start", "end", "xfadeMs", "source", "score", "default", "status"]
+
 
 class UnreadableDocument(Exception):
     """An existing document that must not be overwritten, because it cannot be understood."""
@@ -19,6 +22,7 @@ def parse(text, rate):
         doc = json.loads(text)
     except ValueError as e:
         raise UnreadableDocument(f"invalid JSON: {e}") from e
+    doc = _with_usual_names(doc)
     if not isinstance(doc, dict) or not isinstance(doc.get("loops"), list):
         raise UnreadableDocument("not a loop document")
     if doc.get("version", VERSION) != VERSION:
@@ -37,7 +41,14 @@ def parse(text, rate):
     return doc
 
 
+def _with_usual_names(fields):
+    """The plugin accepts the names of the fields in any case, e.g. "Start"."""
+    usual = {name.lower(): name for name in _FIELDS}
+    return {usual.get(name.lower(), name): value for name, value in fields.items()} if isinstance(fields, dict) else fields
+
+
 def _rescale_loop(loop, scale):
+    loop = _with_usual_names(loop)
     return {**loop, "start": _rescale(loop["start"], scale), "end": _rescale(loop["end"], scale)}
 
 
@@ -71,12 +82,12 @@ def _rescale(position, scale):
 def protected(doc):
     """The loops a scan must not touch: everything a person made, chose or dismissed."""
     return [loop for loop in doc["loops"]
-            if str(loop.get("source", "manual")).lower() != "auto" or loop.get("status") == "rejected"]
+            if str(loop.get("source", "manual")).lower() != "auto" or rules.status(loop) == "rejected"]
 
 
 def default_loop(loops):
     """The loop played by default: the marked one, otherwise the first one. Only accepted loops can be played."""
-    accepted = [loop for loop in loops if loop.get("status", "accepted") == "accepted"]
+    accepted = [loop for loop in loops if rules.status(loop) == "accepted"]
     return next((loop for loop in accepted if loop.get("default")), accepted[0] if accepted else None)
 
 
@@ -140,6 +151,17 @@ def dumps(doc, indent=2):
     text = json.dumps(doc, indent=indent, ensure_ascii=False, allow_nan=False)
     # Lists of numbers on one line: a beat grid has hundreds of positions. (A line break is never part of a string.)
     return re.sub(r"\[\s*\n[\d,\s]+\]", lambda m: re.sub(r"\s+", " ", m[0]).replace("[ ", "[").replace(" ]", "]"), text)
+
+
+def parse_tags(tags, rate, total_samples):
+    """Returns (LOOPS tag document, loop of the legacy tags), each of them possibly None."""
+    tag = parse(tags["LOOPS"], rate) if tags.get("LOOPS", "").strip() else None
+    return tag, legacy_loop(tags, rate, total_samples)
+
+
+def protected_in_tags(tag, legacy):
+    """Like protected, for the tags. The plugin only looks at the legacy ones when there is no loop in the LOOPS tag."""
+    return protected(tag) if tag and tag["loops"] else [legacy] if legacy else []
 
 
 def legacy_loop(tags, rate, total_samples):

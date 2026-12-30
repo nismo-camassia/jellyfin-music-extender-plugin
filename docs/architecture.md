@@ -162,6 +162,7 @@ A separate container image, in Python, that finds the loops and the beats of a l
 | `run.py` | The scan: which files, how many at the same time, within which memory, and what is done with each result. |
 | `worker.py` | The analysis process: a crash, a hang or a lack of memory only loses one file. |
 | `detect.py` | The analysis: ffmpeg decodes, PyMusicLooper finds the loops, beat_this the beats. |
+| `seam.py` | Moves the end of a loop onto the exact repetition of its start, when there is one. |
 | `rules.py` | Which candidates are accepted, suggested or dropped. No audio, no file. |
 | `beats.py` | From the raw beats to a precise grid. |
 | `document.py` | The loop document: reading, merging with what a person did, writing. |

@@ -73,6 +73,16 @@ class MergeTests(unittest.TestCase):
         self.assertEqual([loop["status"] for loop in doc["loops"]], ["rejected", "accepted", "accepted"])
         self.assertEqual(document.default_loop(doc["loops"])["start"], 11 * S)
 
+    def test_the_status_is_read_like_the_plugin_does(self):
+        rejected = {"id": f"auto-{S}-{61 * S}", "start": S, "end": 61 * S, "source": "auto", "status": "Rejected"}
+        self.assertEqual(merge(parse([rejected]))["loops"][0], rejected)
+        for status in ("Accepted", None):
+            mine = {"id": "mine", "start": 40 * S, "end": 50 * S, "status": status, "default": True}
+            doc = merge(parse([mine]))
+            self.assertEqual((doc["loops"][0], document.default_loop(doc["loops"])["id"]), (mine, "mine"))
+        unknown = {"id": "mine", "start": 40 * S, "end": 50 * S, "status": "new", "default": True}
+        self.assertEqual(document.default_loop(merge(parse([unknown]))["loops"])["start"], S)
+
     def test_beats_are_kept_when_they_are_not_searched(self):
         self.assertEqual(merge(parse([], beats=BEATS))["beats"], BEATS)
 
@@ -98,6 +108,12 @@ class ParseTests(unittest.TestCase):
                      '{"sampleRate": -44100, "loops": []}', '{"sampleRate": "44100", "loops": []}', '// comment\n{"loops": []}', b"\xff\xfe\xfa"):
             with self.subTest(text), self.assertRaises(document.UnreadableDocument):
                 document.parse(text, RATE)
+
+    def test_names_in_any_case_like_the_plugin(self):
+        doc = document.parse('{"Loops": [{"ID": "a", "Start": 1, "END": 9, "Source": "auto", "Status": "rejected", "Mine": 1}],'
+                             ' "SampleRate": 22050}', RATE)
+        self.assertEqual(doc, {"version": 1, "sampleRate": RATE, "loops": [
+            {"id": "a", "start": 2, "end": 18, "source": "auto", "status": "rejected", "Mine": 1}]})
 
     def test_byte_order_mark(self):
         self.assertEqual(document.parse(b'\xef\xbb\xbf{"loops": []}', RATE)["loops"], [])

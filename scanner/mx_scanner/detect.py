@@ -5,6 +5,7 @@ The heavy libraries are imported when needed, so that the parent process, which 
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -26,9 +27,20 @@ def probe(path):
         capture_output=True, text=True, errors="replace", timeout=300)
     try:
         info = json.loads(out.stdout)
-        return int(info["streams"][0]["sample_rate"]), float(info["format"]["duration"])
+        rate, duration = int(info["streams"][0]["sample_rate"]), info["format"].get("duration")
     except (ValueError, KeyError, IndexError) as e:
         raise AnalysisError(f"not a readable audio file: {_last_line(out.stderr)}") from e
+    return rate, float(duration) if duration else _decoded_duration(path)
+
+
+def _decoded_duration(path):
+    """For a file that does not tell its length, such as a FLAC file written to a pipe: decodes it."""
+    out = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-map", "0:a:0", "-f", "null", "-progress", "-", "-"],
+                         capture_output=True, text=True, errors="replace", timeout=300)
+    times = re.findall(r"^out_time_us=(\d+)", out.stdout, re.MULTILINE)
+    if not times:
+        raise AnalysisError(f"not a readable audio file: {_last_line(out.stderr)}")
+    return int(times[-1]) / 1e6
 
 
 def analyze(path, with_beats):
@@ -45,9 +57,13 @@ def analyze(path, with_beats):
         audio, candidates = _find_loops(wav)
     if audio is None:
         return {"rate": 0, "samples": 0, "candidates": [], "beats": None}
+    from . import seam
+
+    mono = audio.playback_audio.mean(axis=1)
+    candidates = [(start, seam.exact_end(audio.playback_audio, mono, audio.rate, start, end), score)
+                  for start, end, score in candidates]
     result = {"rate": audio.rate, "samples": audio.length, "candidates": candidates, "beats": None}
     if with_beats:
-        mono = audio.playback_audio.mean(axis=1)
         del audio
         result["beats"] = _find_beats(mono, result["rate"])
     return result
