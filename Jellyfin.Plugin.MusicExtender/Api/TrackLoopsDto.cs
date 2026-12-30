@@ -65,6 +65,7 @@ public sealed record TrackLoopsDto
                 },
                 IsDefault = l.IsDefault,
                 Origin = l.Origin == LoopOrigin.Database ? "database" : "file",
+                OverridesFile = l.Origin == LoopOrigin.Database && track.FileLoops.Any(f => string.Equals(f.Id, l.Id, StringComparison.Ordinal)),
             }).ToList(),
         };
     }

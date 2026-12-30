@@ -46,4 +46,10 @@ public sealed record LoopDto
 
     /// <summary>Gets where the loop comes from: "file" or "database".</summary>
     public required string Origin { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether this loop, saved in Jellyfin, takes the place of a loop of the file with the same id.
+    /// Deleting it then brings that one back; otherwise it is lost.
+    /// </summary>
+    public bool OverridesFile { get; init; }
 }
