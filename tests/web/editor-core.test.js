@@ -1,4 +1,4 @@
-// Run with: node --test tests/web
+// Run with: node --test tests/web/*.test.js
 'use strict';
 
 const test = require('node:test');
@@ -115,6 +115,14 @@ test('markerRange', () => {
     assert.deepEqual(core.markerRange(loop, 'end', LOCKED), [400, 1000]);
 });
 
+test('typedPosition accepts a limit as it is shown, and nothing further', () => {
+    const range = [0, 1719930]; // 39.0007 s, shown as 0:39.001
+    assert.equal(core.typedPosition(12.5, RATE, range), 551250);
+    assert.equal(core.typedPosition(core.parseTime(core.formatTime(range[1] / RATE)), RATE, range), range[1]);
+    assert.equal(core.typedPosition(39.003, RATE, range), null);
+    assert.equal(core.typedPosition(1, RATE, [2 * RATE, 3 * RATE]), null);
+});
+
 test('edgeScroll is still in the middle and faster towards the edges', () => {
     assert.equal(core.edgeScroll(500, 1000, 50), 0);
     assert.equal(core.edgeScroll(25, 1000, 50), -0.5);
@@ -220,7 +228,7 @@ test('a loop exported then imported is the same', () => {
         { id: 'auto-1-2', name: 'Main', start: 352800, end: 1764000, xfadeMs: 40, source: 'auto', score: 0.97, status: 'suggested' }] });
     const back = core.importDocument(JSON.stringify(doc), RATE, 60 * RATE);
     assert.equal(back.rescaled, false);
-    assert.deepEqual(back.loops, [{ name: 'Main', start: 352800, end: 1764000, xfadeMs: 40, isDefault: false }]);
+    assert.deepEqual(back.loops, [{ name: 'Main', start: 352800, end: 1764000, xfadeMs: 40 }]);
 });
 
 test('importDocument rescales, and assumes the rate of the track when there is none', () => {
@@ -253,7 +261,7 @@ test('importDocument says what is wrong', () => {
 
 test('importDocument keeps the usable loops only', () => {
     const back = core.importDocument('{"loops":[{"start":5,"end":2},{"start":1,"end":2,"name":" x ","default":true},null]}', RATE, 60 * RATE);
-    assert.deepEqual(back.loops, [{ name: 'x', start: 1, end: 2, xfadeMs: 0, isDefault: true }]);
+    assert.deepEqual(back.loops, [{ name: 'x', start: 1, end: 2, xfadeMs: 0 }]);
 });
 
 test('newLoopId follows the rule of the format', () => {

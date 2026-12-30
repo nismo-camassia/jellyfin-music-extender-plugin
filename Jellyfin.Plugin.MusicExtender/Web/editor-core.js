@@ -2,7 +2,7 @@
  * Music Extender: the logic of the loop editor that needs neither the page nor the audio (issue #8).
  *
  * Every position is a whole number of samples. Times are only for display and typing.
- * Tested with "node --test tests/web".
+ * Tested with "node --test tests/web/*.test.js".
  */
 (function (root, factory) {
     'use strict';
@@ -158,6 +158,16 @@
             moveMarker(loop, which, 0, options)[which],
             moveMarker(loop, which, options.total, options)[which]
         ];
+    }
+
+    /**
+     * The sample of a typed time, kept in a range [first, last], or null if it is out of it. The limits are shown rounded
+     * to the millisecond, and a limit typed as it is shown must be accepted.
+     */
+    function typedPosition(seconds, rate, range) {
+        const position = Math.round(seconds * rate);
+        const rounding = Math.ceil(rate / 2000);
+        return position < range[0] - rounding || position > range[1] + rounding ? null : clamp(position, range[0], range[1]);
     }
 
     // ---------------------------------------------------------------- view
@@ -373,7 +383,7 @@
     }
 
     /**
-     * Reads the loops of a document for a track. Returns { loops: [{ name, start, end, xfadeMs, isDefault }], sampleRate (of the
+     * Reads the loops of a document for a track. Returns { loops: [{ name, start, end, xfadeMs }], sampleRate (of the
      * document), rescaled }.
      * Throws an Error whose code is "json", "version", "empty" (no loop) or "range" (no loop fits in the track).
      */
@@ -412,8 +422,7 @@
                 name: typeof l.name === 'string' ? l.name.trim().slice(0, 100) : '',
                 start: rescale(l.start, from, rate),
                 end: rescale(l.end, from, rate),
-                xfadeMs: Number.isInteger(l.xfadeMs) ? clamp(l.xfadeMs, 0, 10000) : 0,
-                isDefault: l.default === true
+                xfadeMs: Number.isInteger(l.xfadeMs) ? clamp(l.xfadeMs, 0, 10000) : 0
             };
         }).filter(function (l) {
             // Same tolerance as the server.
@@ -444,6 +453,7 @@
         beatGrid: beatGrid,
         moveMarker: moveMarker,
         markerRange: markerRange,
+        typedPosition: typedPosition,
         edgeScroll: edgeScroll,
         rulerStep: rulerStep,
         previewPlan: previewPlan,

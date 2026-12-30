@@ -139,6 +139,7 @@
             this.handlers = handlers;
             this.view = null;
             this.dragging = false;
+            this.endDrag = null;
 
             this.playhead = element('mxePlayhead', this.element);
             this.playhead.hidden = true;
@@ -357,7 +358,10 @@
                 }
 
                 if (e.target.closest('.mxeMarker')) {
-                    this.dragMarker(e);
+                    if (!this.dragging) { // by another finger
+                        this.dragMarker(e);
+                    }
+
                     return;
                 }
 
@@ -447,17 +451,21 @@
                     return;
                 }
 
-                cancelAnimationFrame(frame);
-                marker.removeEventListener('pointermove', move);
-                marker.removeEventListener('pointerup', up);
-                marker.removeEventListener('pointercancel', up);
-                this.dragging = false;
-                this.element.classList.remove('mxeDragging');
+                this.endDrag();
                 if (moved) {
                     this.handlers.drop();
                 }
             };
 
+            this.endDrag = () => {
+                cancelAnimationFrame(frame);
+                marker.removeEventListener('pointermove', move);
+                marker.removeEventListener('pointerup', up);
+                marker.removeEventListener('pointercancel', up);
+                this.dragging = false;
+                this.endDrag = null;
+                this.element.classList.remove('mxeDragging');
+            };
             this.dragging = true;
             this.element.classList.add('mxeDragging');
             marker.setPointerCapture(down.pointerId);
@@ -481,6 +489,14 @@
                 e.preventDefault();
                 this.handlers.scroll((e.deltaX || e.deltaY) * unit * this.ratio * this.perColumn);
             }
+        }
+
+        destroy() {
+            if (this.endDrag) {
+                this.endDrag(); // the editor was left with the marker held
+            }
+
+            super.destroy();
         }
     }
 

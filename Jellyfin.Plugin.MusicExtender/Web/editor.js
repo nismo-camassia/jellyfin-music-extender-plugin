@@ -75,6 +75,15 @@
         ]);
     }
 
+    function otherMarker(which) {
+        return which === 'start' ? 'end' : 'start';
+    }
+
+    /** What is edited of a loop of the server. */
+    function draftOf(loop) {
+        return { id: loop.Id, name: loop.Name || '', start: loop.Start, end: loop.End, xfadeMs: loop.XfadeMs, isDefault: loop.IsDefault };
+    }
+
     function setLabel(btn, iconName, label) {
         btn.querySelector('.material-icons').className = 'material-icons ' + iconName;
         btn.querySelector('.mxeLabel').textContent = label;
@@ -515,7 +524,7 @@
             return this.sound && this.sound.buffer ? this.sound.buffer.length : this.track.TotalSamples;
         }
 
-        /** Plays something, see previewPlan. id tells which button asked for it. */
+        /** Plays something, see previewPlan. id is that of the loop, for the list. */
         async listen(kind, loop, id, from) {
             const wanted = this.playing = { kind: kind, loop: loop, id: id };
             this.refreshPlaying();
@@ -551,15 +560,6 @@
                 }
             };
             follow();
-        }
-
-        /** The same button starts and stops. */
-        toggle(kind, loop, id) {
-            if (this.playing && this.playing.kind === kind && this.playing.id === id) {
-                this.stop();
-            } else {
-                this.listen(kind, loop, id);
-            }
         }
 
         stop() {
@@ -719,7 +719,13 @@
             const part = h('span', { class: 'mxePart' });
             part.style.left = loop.Start / total * 100 + '%';
             part.style.width = Math.max(0.5, (loop.End - loop.Start) / total * 100) + '%';
-            const play = iconButton('play_arrow', t.hearTransition, () => this.toggle('transition', { start: loop.Start, end: loop.End }, loop.Id), 'mxePlay');
+            const play = iconButton('play_arrow', t.hearTransition, () => {
+                if (this.playing && this.playing.id === loop.Id) {
+                    this.stop();
+                } else {
+                    this.listen('transition', { start: loop.Start, end: loop.End }, loop.Id);
+                }
+            }, 'mxePlay');
             const element = h('div', { class: 'mxeRow mxe-' + loop.Status + (loop.IsDefault ? ' mxeActive' : '') }, [
                 tick, open,
                 h('span', { class: 'mxeStrip', 'aria-hidden': 'true' }, [part, playhead]),
@@ -745,7 +751,10 @@
 
             const name = this.loopName(loop);
             if (await this.change(() => this.putLoop(loop, { IsDefault: true }))) {
-                this.showList(loop.Id);
+                if (this.view === 'list') { // or a file was imported meanwhile
+                    this.showList(loop.Id);
+                }
+
                 this.say(this.t.nowUsed(name));
             }
         }
@@ -753,12 +762,16 @@
         // ------------------------------------------------------------ view 2: the editor
 
         editLoop(loop) {
-            this.showEditor({
-                id: loop.Id, name: loop.Name || '', start: loop.Start, end: loop.End, xfadeMs: loop.XfadeMs, isDefault: loop.IsDefault
-            }, loop);
+            if (!this.busy) { // the loops are about to change
+                this.showEditor(draftOf(loop), loop);
+            }
         }
 
         createLoop() {
+            if (this.busy) {
+                return;
+            }
+
             const total = this.track.TotalSamples;
             let start = Math.round(total * 0.1);
             let end = Math.round(total * 0.9);
@@ -982,7 +995,9 @@
             } });
             this.useLabel = h('label', { class: 'mxeUse', title: t.use }, [this.useBox, h('span', { text: t.useForPlayback })]);
             this.copyButton = loop ? button('raised', 'content_copy', t.copy, null, () => this.save(true)) : null;
-            this.saveButton = button('raised button-submit', 'check', loop ? loop.Status === 'suggested' ? t.approve : t.update : t.save, null, () => this.save(false));
+            // Saving makes a loop playable: say so when it was not.
+            const saveLabel = !loop ? t.save : loop.Status === 'accepted' ? t.update : t.approve;
+            this.saveButton = button('raised button-submit', 'check', saveLabel, null, () => this.save(false));
             this.footer.replaceChildren(
                 h('div', { class: 'mxeActions' }, left), this.message,
                 h('div', { class: 'mxeSave' }, [this.useLabel, this.copyButton, this.saveButton]));
@@ -1081,7 +1096,7 @@
             }
 
             const changed = this.changed();
-            this.saveButton.disabled = this.busy || !(changed || !loop || loop.Status === 'suggested');
+            this.saveButton.disabled = this.busy || !(changed || !loop || loop.Status !== 'accepted');
             this.saveButton.title = changed ? this.t.unsaved : '';
             this.dialog.classList.toggle('mxeChanged', changed);
             if (this.copyButton) {
@@ -1176,7 +1191,7 @@
             }
 
             this.place(next);
-            const other = which === 'start' ? 'end' : 'start';
+            const other = otherMarker(which);
             this.centre[other] = this.draft[other];
             if (isOverview) {
                 this.centre[which] = this.draft[which];
@@ -1233,19 +1248,38 @@
             }
 
             const seconds = core.parseTime(field.time.value);
-            const position = seconds === null ? 0 : Math.round(seconds * this.track.SampleRate);
             const range = core.markerRange(this.draft, which, this.limits());
+            const position = seconds === null ? null : core.typedPosition(seconds, this.track.SampleRate, range);
             if (seconds === null) {
                 field.error = this.t.badTime;
-            } else if (position < range[0] || position > range[1]) {
+            } else if (position === null) {
                 field.error = this.t.badRange(this.time(range[0]), this.time(range[1]));
             } else {
+                const other = this.fields[otherMarker(which)];
+                const refused = other.typed ? other.time.value : null;
                 field.typed = false;
                 field.error = '';
                 this.moveTo(which, position);
+                if (refused !== null) {
+                    // Perhaps only because of where this marker was, as when both are typed to go further in the track.
+                    other.typed = true;
+                    other.time.value = refused;
+                    this.applyTime(otherMarker(which));
+                }
             }
 
             this.refreshLoop();
+        }
+
+        /** Whether the positions are those shown in the fields. If not, goes to the field that is wrong. */
+        takeTimes() {
+            MARKERS.forEach((which) => this.applyTime(which));
+            const wrong = MARKERS.find((which) => this.fields[which].typed);
+            if (wrong) {
+                this.fields[wrong].time.focus();
+            }
+
+            return !wrong;
         }
 
         forgetTyping(which) {
@@ -1297,11 +1331,13 @@
 
         // ------------------------------------------------------------ listening in the editor
 
+        /** The same button starts and stops. */
         togglePreview(kind) {
-            if (this.playing && this.playing.kind === 'from' && kind === 'loop') {
+            const heard = this.playing && this.playing.kind;
+            if (heard === kind || heard === 'from' && kind === 'loop') {
                 this.stop();
             } else {
-                this.toggle(kind, this.draft, this.draft.id);
+                this.listen(kind, this.draft, this.draft.id);
             }
         }
 
@@ -1327,10 +1363,14 @@
         // ------------------------------------------------------------ saving
 
         async save(asCopy) {
+            if (!this.takeTimes()) {
+                return;
+            }
+
             const t = this.t;
             const loop = this.loop;
             const draft = this.draft;
-            const wasSuggested = loop && loop.Status === 'suggested';
+            const sent = Object.assign({}, draft);
             let name = draft.name.trim();
             if (asCopy && this.saved && name === this.saved.name.trim()) {
                 name = t.copyName(name || this.loopName(loop)).slice(0, 100);
@@ -1342,24 +1382,25 @@
             const done = await this.change(() => this.putLoop({
                 Id: id, Name: name, Start: draft.start, End: draft.end, XfadeMs: draft.xfadeMs, IsDefault: isDefault
             }));
-            if (done) {
-                this.savedAs(id, asCopy ? t.copied : wasSuggested ? t.approved : loop ? t.saved : t.created);
+            if (done && this.draft === draft) {
+                this.savedAs(id, sent, asCopy ? t.copied : !loop ? t.created : loop.Status === 'accepted' ? t.saved : t.approved);
+            } else if (done && this.view === 'list') {
+                this.showList(id); // the user did not wait
             }
         }
 
-        /** Shows a loop as the server has it, without moving the view. */
-        savedAs(id, message) {
+        /** Shows a loop as the server has it, without moving the view. What was changed since it was sent stays so. */
+        savedAs(id, sent, message) {
             const loop = this.findLoop(id);
             const focused = document.activeElement;
             this.loop = loop;
-            this.draft.id = id;
-            this.draft.name = loop.Name || '';
-            this.draft.start = loop.Start;
-            this.draft.end = loop.End;
-            this.draft.xfadeMs = loop.XfadeMs;
-            this.draft.isDefault = loop.IsDefault;
+            this.saved = draftOf(loop);
+            Object.keys(this.saved).forEach((key) => {
+                if (this.draft[key] === sent[key]) {
+                    this.draft[key] = this.saved[key];
+                }
+            });
             this.showName();
-            this.saved = Object.assign({}, this.draft);
             this.buildActions();
             this.refresh();
             this.say(message);
@@ -1432,6 +1473,10 @@
         // ------------------------------------------------------------ files
 
         exportLoop() {
+            if (!this.takeTimes()) {
+                return;
+            }
+
             const loop = this.loop;
             const untouched = loop && !this.changed() && this.draft.start === loop.Start && this.draft.end === loop.End;
             const doc = core.exportDocument({

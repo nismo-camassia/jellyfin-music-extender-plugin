@@ -397,6 +397,36 @@ def check_moving(p):
     equal("everything can be undone", (p.draft(), p.run("() => editor.changed()")), ((start, end), False))
 
 
+def check_typing(p):
+    print("- typing both positions")
+    page = p.page
+    first, last = page.get_by_label("Time of A"), page.get_by_label("Time of B")
+    first.fill("0:45")
+    first.press("Tab")
+    equal("A after B is refused", (page.locator("#mxeDetail-start").inner_text(), p.draft()[0]), ("Between 0:00.000 and 0:39.000", 8 * RATE))
+    last.fill("0:55")
+    last.press("Enter")
+    equal("then taken once B allows it", (p.draft(), first.input_value()), ((45 * RATE, 55 * RATE), "0:45.000"))
+    p.run("() => { while (editor.moves.length) editor.undo(); }")
+
+    p.run("() => editor.moveTo('end', 1764030)")
+    first.fill("0:39.001")
+    first.press("Enter")
+    equal("a limit is accepted as it is shown", p.draft()[0], 1764030 - RATE)
+    p.run("() => { while (editor.moves.length) editor.undo(); }")
+
+    page.get_by_label("Name of the loop").fill("Named")
+    last.fill("abc")
+    page.get_by_role("button", name="Update").click()
+    page.wait_for_timeout(300)
+    equal("nothing is saved while a time is wrong", (loops_of("CLICK")[0].get("Name"), p.run("() => document.activeElement === editor.fields.end.time")),
+          (None, True))
+    last.press("Escape")
+    page.get_by_label("Name of the loop").fill("")
+    equal("back to the loop of the file", (p.draft(), p.run("() => editor.changed()")), ((8 * RATE, 40 * RATE), False))
+    page.locator(".mxeLane-start .mxeMarker").focus()
+
+
 def check_view(p):
     print("- zoom and scrolling")
     page = p.page
@@ -535,9 +565,82 @@ def check_saving(p):
     page.get_by_label("Back to the list").click()
     p.open_loop("Loop 2")
     page.get_by_role("button", name="Approve").click()
-    page.wait_for_function("() => document.querySelector('.mxeMessage').textContent === 'Suggestion approved'")
+    page.wait_for_function("() => document.querySelector('.mxeMessage').textContent === 'Loop approved'")
     equal("a suggestion is approved under its own id",
           sorted((l["Status"], l["IsDefault"]) for l in loops_of("CLICK")), [("accepted", False), ("accepted", True)])
+
+    page.get_by_role("button", name="Reject").click()
+    page.wait_for_selector(".mxe-rejected")
+    p.open_loop("Loop 2")
+    equal("saving a rejected loop tells that it will be played", save.count(), 0)
+    page.get_by_role("button", name="Approve").click()
+    page.wait_for_function("() => document.querySelector('.mxeMessage').textContent === 'Loop approved'")
+    equal("and approves it", [l["Status"] for l in loops_of("CLICK")], ["accepted", "accepted"])
+    clean()
+
+
+def check_slow_server(p):
+    print("- a slow server")
+    page = p.page
+    p.run("""() => {
+      const send = window.fetch;
+      window.restore = () => { window.fetch = send; };
+      window.fetch = async (url, options) => {
+        if (options && options.method === 'PUT') await new Promise(done => setTimeout(done, 1200));
+        return send(url, options);
+      };
+    }""")
+
+    def reopen():
+        page.get_by_label("Close").click()
+        page.wait_for_selector(".mxeDialog", state="detached")
+        page.wait_for_timeout(300)
+        clean()
+        p.open_list()
+
+    def update():
+        page.get_by_label("Time of B").fill("0:32")
+        page.get_by_label("Time of B").press("Enter")
+        page.get_by_role("button", name="Update").click()
+
+    reopen()
+    p.open_loop("Loop 1")
+    update()
+    page.locator(".mxeLane-end .mxeMarker").focus()
+    page.keyboard.press("ArrowRight")
+    page.wait_for_function("() => document.querySelector('.mxeMessage').textContent === 'Loop updated'")
+    equal("a move made while saving is kept, to be saved", (p.draft()[1], p.run("() => [editor.saved.end, editor.changed()]")), (32 * RATE + 44, [32 * RATE, True]))
+    p.run("() => editor.undo()")
+
+    reopen()
+    p.open_loop("Loop 1")
+    update()
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="Do not save").click()
+    page.wait_for_function("() => !editor.busy")
+    equal("leaving without waiting: the list shows what was saved", page.locator(".mxeActive .mxeTimes").inner_text(), "0:08.000 → 0:32.000")
+
+    reopen()
+    page.locator(".mxe-suggested .mxeTick").click()
+    page.locator(".mxe-suggested .mxeOpen").click()
+    equal("a loop does not open while another change is made", p.run("() => [editor.busy, editor.view]"), [True, "list"])
+    page.wait_for_function("() => !editor.busy")
+    equal("the change is made", (p.message(), page.locator(".mxe-suggested").count()), ("Loop 2 is now the one used", 0))
+    p.run("() => window.restore()")
+    clean()
+    reopen()
+    p.open_loop("Loop 1")
+
+
+def check_copy_while_playing(p):
+    print("- saving a copy while listening")
+    page = p.page
+    page.get_by_role("button", name="Loop", exact=True).click()
+    page.wait_for_function("() => editor.sound.player.playing")
+    page.get_by_role("button", name="Save as a copy").click()
+    page.wait_for_function("() => document.querySelector('.mxeMessage').textContent.startsWith('Copy saved')")
+    page.get_by_role("button", name="Loop", exact=True).click()
+    equal("the button still stops the sound", p.run("() => [editor.playing, editor.sound.player.playing]"), [None, False])
     clean()
 
 
@@ -711,6 +814,19 @@ def check_listener(browser):
     p.drag("start", 60)
     check("can listen and try", p.draft()[0] > 8 * RATE)
     p.shot("read-only")
+    p.run("() => { window.frames = 0; const ask = requestAnimationFrame; window.requestAnimationFrame = f => { window.frames++; return ask(f); }; editor.stop(); }")
+    x, y = p.marker("start")
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 60, y, steps=4)
+    page.keyboard.press("Escape")
+    page.wait_for_selector(".mxeListing")
+    page.mouse.up()
+    page.wait_for_timeout(300)
+    frames = p.run("() => window.frames")
+    page.wait_for_timeout(500)
+    check("nothing goes on after leaving with a marker held", p.run("() => window.frames") - frames < 5)
+    p.open_loop("Loop 1")
     names = [n.strip() for n in page.locator(".mxeFooter button").all_inner_texts()]
     check("but not save", len(names) == 1 and "Export" in names[0], names)
     page.keyboard.press("Escape")
@@ -774,8 +890,8 @@ def main():
             else:
                 browser = playwright.firefox.launch(firefox_user_prefs={"media.autoplay.default": 0, "media.autoplay.blocking_policy": 0})
             print(browser.version)
-            steps = [check_list, check_moving, check_view, check_listening, check_heard, check_saving, check_files, check_closing, check_keyboard,
-                     check_track_change, check_other_tracks, check_jump, check_decoding]
+            steps = [check_list, check_moving, check_typing, check_view, check_listening, check_heard, check_saving, check_slow_server,
+                     check_copy_while_playing, check_files, check_closing, check_keyboard, check_track_change, check_other_tracks, check_jump, check_decoding]
             try:
                 p = Page(browser, "EDITOR")
                 for step in steps:
