@@ -86,44 +86,42 @@
         }
     }
 
-    /** Draws columns in the current clip: the extremes, with the mean level on top. */
-    function drawColumns(g, columns, color, alpha, middle, scale) {
-        g.fillStyle = color;
+    /**
+     * Draws the columns from one to another: the extremes, with the mean level on top. One rectangle at a time: filling
+     * them all as a single path takes twenty times longer in Firefox.
+     */
+    function drawColumns(g, columns, from, to, middle, scale) {
+        const alpha = g.globalAlpha;
         g.globalAlpha = alpha * 0.5;
-        g.beginPath();
-        for (let x = 0; x < columns.min.length; x++) {
+        for (let x = from; x < to; x++) {
             if (columns.max[x] === columns.max[x]) { // not NaN
-                const top = middle - columns.max[x] * scale;
-                g.rect(x, top, 1, Math.max(1, (columns.max[x] - columns.min[x]) * scale));
+                g.fillRect(x, middle - columns.max[x] * scale, 1, Math.max(1, (columns.max[x] - columns.min[x]) * scale));
             }
         }
 
-        g.fill();
         g.globalAlpha = alpha;
-        g.beginPath();
-        for (let x = 0; x < columns.rms.length; x++) {
+        for (let x = from; x < to; x++) {
             if (columns.rms[x] > 0) {
-                g.rect(x, middle - columns.rms[x] * scale, 1, columns.rms[x] * scale * 2);
+                g.fillRect(x, middle - columns.rms[x] * scale, 1, columns.rms[x] * scale * 2);
             }
         }
-
-        g.fill();
     }
 
-    /** Calls draw twice: in the loop with the accent colour, then out of it in grey. a and b are the edges of the loop. */
+    /**
+     * Calls draw(from, to) for each part of the canvas: in the loop with the accent colour, out of it in grey. a and b are
+     * the edges of the loop.
+     */
     function insideAndOutside(g, surface, a, b, draw) {
         const w = surface.canvas.width;
-        const h = surface.canvas.height;
-        [[surface.accent, 1, [[a, b]]], [surface.ink, 0.45, [[0, a], [b, w]]]].forEach(function (part) {
-            g.save();
-            g.beginPath();
-            part[2].forEach(function (range) {
-                const from = core.clamp(range[0], 0, w);
-                g.rect(from, 0, core.clamp(range[1], 0, w) - from, h);
-            });
-            g.clip();
-            draw(part[0], part[1]);
-            g.restore();
+        const from = core.clamp(a, 0, w);
+        const to = core.clamp(b, 0, w);
+        [[from, to, surface.accent, 1], [0, from, surface.ink, 0.45], [to, w, surface.ink, 0.45]].forEach(function (part) {
+            if (part[1] > part[0]) {
+                g.fillStyle = g.strokeStyle = part[2];
+                g.globalAlpha = part[3];
+                draw(part[0], part[1]);
+                g.globalAlpha = 1;
+            }
         });
     }
 
@@ -212,8 +210,8 @@
             const w = this.canvas.width;
             if (this.perColumn >= 4) {
                 const columns = core.waveColumns(summary, this.first, this.perColumn, w);
-                insideAndOutside(g, this, a, b, function (color, alpha) {
-                    drawColumns(g, columns, color, alpha, middle, scale);
+                insideAndOutside(g, this, a, b, function (from, to) {
+                    drawColumns(g, columns, from, to, middle, scale);
                 });
                 return;
             }
@@ -223,9 +221,11 @@
             const to = Math.min(summary.length - 1, Math.ceil((this.first + w) * this.perColumn) + 1);
             const channels = from <= to ? summary.read(from, to + 1) : [];
             const dots = 1 / this.perColumn > 7 * this.ratio;
-            insideAndOutside(g, this, a, b, (color, alpha) => {
-                g.strokeStyle = g.fillStyle = color;
-                g.globalAlpha = alpha;
+            insideAndOutside(g, this, a, b, (left, right) => {
+                g.save();
+                g.beginPath();
+                g.rect(left, 0, right - left, this.canvas.height);
+                g.clip();
                 g.lineWidth = 1.25 * this.ratio;
                 g.lineJoin = 'round';
                 channels.forEach((samples) => {
@@ -240,6 +240,7 @@
                         g.fillRect(this.column(i) - size / 2, middle - samples[i - from] * scale - size / 2, size, size);
                     }
                 });
+                g.restore();
             });
         }
 
@@ -590,8 +591,8 @@
                     this.columns.of = v.summary;
                 }
 
-                insideAndOutside(g, this, a, b, (color, alpha) => {
-                    drawColumns(g, this.columns, color, alpha, h / 2, h / 2 * 0.9 / Math.max(v.summary.peak, 0.02));
+                insideAndOutside(g, this, a, b, (from, to) => {
+                    drawColumns(g, this.columns, from, to, h / 2, h / 2 * 0.9 / Math.max(v.summary.peak, 0.02));
                 });
             }
 
