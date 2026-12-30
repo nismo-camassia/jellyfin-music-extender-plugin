@@ -94,7 +94,7 @@ class FilesTests(unittest.TestCase):
 
     def test_nothing_is_written_if_the_audio_changed(self):
         audio.tone(self.path("a.flac"))
-        with mock.patch.object(files, "_audio_hash", side_effect=["one", "two"]), self.assertRaises(OSError):
+        with mock.patch.object(files, "_audio_hash", side_effect=["one", "two"]), self.assertRaises(files.TagError):
             files.write_tags(self.path("a.flac"), {"LOOPS": LOOPS})
         self.assertNotIn("LOOPS", files.read_tags(self.path("a.flac")))
         self.assertEqual(os.listdir(self.folder), ["a.flac"])

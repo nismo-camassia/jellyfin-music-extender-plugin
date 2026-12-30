@@ -1,5 +1,6 @@
 """Where loops are read from and written to: sidecar files and audio tags."""
 
+import contextlib
 import os
 import shutil
 import stat
@@ -11,11 +12,15 @@ from mutagen.id3 import TXXX
 from mutagen.mp4 import MP4, MP4FreeForm
 
 SIDECAR_SUFFIX = ".loops.json"
-TEMPORARY_PREFIX = ".mx-scan-"
+TEMPORARY_PREFIX, TEMPORARY_SUFFIX = ".mx-scan-", ".tmp"
 TAG_EXTENSIONS = {".flac", ".mp3", ".m4a", ".ogg", ".opus"}
 EXTENSIONS = TAG_EXTENSIONS | {".wav"}
 
 _ITUNES = "----:com.apple.iTunes:"
+
+
+class TagError(Exception):
+    """A file whose tags cannot be written safely. It was left as it was."""
 
 
 def sidecar_path(path):
@@ -38,13 +43,11 @@ def write_sidecar(path, text):
 def _write_text(path, text):
     with open(path, "w", encoding="utf-8") as f:
         f.write(text + "\n")
-        f.flush()
-        os.fsync(f.fileno())
 
 
 def _replace(target, like, fill):
     """Atomic write: fill a temporary file in the same folder, then rename it. Never leaves a half-written file."""
-    descriptor, temporary = tempfile.mkstemp(prefix=TEMPORARY_PREFIX, suffix=".tmp", dir=os.path.dirname(target))
+    descriptor, temporary = tempfile.mkstemp(prefix=TEMPORARY_PREFIX, suffix=TEMPORARY_SUFFIX, dir=os.path.dirname(target))
     os.close(descriptor)
     try:
         fill(temporary)
@@ -55,9 +58,13 @@ def _replace(target, like, fill):
         os.chmod(temporary, stat.S_IMODE(reference.st_mode) if exists else reference.st_mode & 0o666)
         if os.geteuid() == 0:
             os.chown(temporary, reference.st_uid, reference.st_gid)
+        # On the disk before the rename: otherwise a power cut could leave an empty file in place of the old one.
+        with open(temporary, "rb") as f:
+            os.fsync(f.fileno())
         os.replace(temporary, target)
     except BaseException:
-        os.unlink(temporary)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temporary)
         raise
 
 
@@ -87,7 +94,7 @@ def write_tags(path, changes):
         shutil.copyfile(path, temporary)
         _set_tags(temporary, changes)
         if _audio_hash(temporary) != _audio_hash(path):
-            raise OSError("the audio changed while writing the tags; the file was left as it was")
+            raise TagError("the audio changed while writing the tags; the file was left as it was")
 
     _replace(path, like=path, fill=fill)
 
@@ -95,7 +102,7 @@ def write_tags(path, changes):
 def _set_tags(path, changes):
     audio = mutagen.File(path)
     if audio is None:
-        raise OSError("unknown tag format")
+        raise TagError("unknown tag format")
     if audio.tags is None:
         audio.add_tags()
     tags, is_mp4, is_id3 = audio.tags, isinstance(audio, MP4), hasattr(audio.tags, "getall")
