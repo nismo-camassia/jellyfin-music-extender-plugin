@@ -12,7 +12,17 @@ namespace Jellyfin.Plugin.MusicExtender.Tests;
 /// </summary>
 public class LoopFileReaderTests
 {
-    private static string Fixture(string name) => Path.Combine(AppContext.BaseDirectory, "Fixtures", name);
+    private static string Fixture(string name) => TestFolder.Fixture(name);
+
+    private static LoopFileContent ReadWithSidecar(string file, string sidecar, out BeatGrid? beats)
+    {
+        using var folder = new TestFolder();
+        var media = folder.CopyFixture(file);
+        File.WriteAllText(LoopFileReader.GetSidecarPath(media), sidecar);
+        var content = LoopFileReader.Read(media);
+        beats = LoopFileReader.ReadBeats(media, content.SampleRate, content.TotalSamples);
+        return content;
+    }
 
     [Theory]
     [InlineData("legacy.flac", 44100)]
@@ -134,6 +144,85 @@ public class LoopFileReaderTests
         Assert.Equal("From sidecar", loop.Name);
         Assert.Equal(11025, loop.Start);
         Assert.Equal(99225, loop.End);
+    }
+
+    [Theory]
+    [InlineData("json.flac", LoopFileSource.JsonTag, "main")]
+    [InlineData("legacy.flac", LoopFileSource.LegacyTags, "loop-1")]
+    [InlineData("no-loop.flac", LoopFileSource.None, null)]
+    public void SidecarWithoutLoops_KeepsItsBeatsAndDoesNotHideTheTags(string file, LoopFileSource source, string? firstId)
+    {
+        var content = ReadWithSidecar(file, """{"version": 1, "sampleRate": 44100, "loops": [], "beats": {"tempo": 120.5, "positions": [100, 22150]}}""", out var beats);
+
+        Assert.Equal(source, content.Source);
+        Assert.Equal(firstId, content.Loops.FirstOrDefault()?.Id);
+        Assert.True(content.HasBeats);
+        Assert.NotNull(content.SidecarLastWriteUtc);
+        Assert.Empty(content.Warnings);
+        Assert.Equal(120.5, beats!.Tempo);
+        Assert.Equal([100, 22150], beats.Positions);
+        Assert.Empty(beats.Downbeats);
+    }
+
+    [Fact]
+    public void SidecarWithSuggestedLoops_WinsOverTagsWithoutDefault()
+    {
+        var content = ReadWithSidecar(
+            "no-loop.flac",
+            """{"loops": [{"id": "auto-1-44100", "start": 1, "end": 44100, "source": "auto", "score": 0.9, "status": "suggested", "default": true}]}""",
+            out var beats);
+
+        var loop = Assert.Single(content.Loops);
+        Assert.Equal(LoopStatus.Suggested, loop.Status);
+        Assert.False(loop.IsDefault);
+        Assert.Null(beats);
+        Assert.False(content.HasBeats);
+    }
+
+    [Fact]
+    public void Beats_AreRescaledLikeLoops()
+    {
+        // 48000 Hz file, sidecar written for 44100 Hz.
+        var content = ReadWithSidecar(
+            "rate-48000.flac",
+            """{"sampleRate": 44100, "loops": [{"start": 22050, "end": 110250}], "beats": {"positions": [0, 22050, 44100], "downbeats": [0, 2]}}""",
+            out var beats);
+
+        Assert.Equal(24000, Assert.Single(content.Loops).Start);
+        Assert.Equal(48000, beats!.SampleRate);
+        Assert.Equal([0, 24000, 48000], beats.Positions);
+        Assert.Equal([0, 2], beats.Downbeats);
+        Assert.Null(beats.Tempo);
+    }
+
+    [Fact]
+    public void Beats_InvalidOnesAreDropped()
+    {
+        // The file has 132300 samples.
+        var content = ReadWithSidecar(
+            "no-loop.flac",
+            """{"loops": [], "beats": {"positions": [-5, 100, 100, 200, 300, 9999999], "downbeats": [0, 1, 4, 5, 77, -1]}}""",
+            out var beats);
+
+        Assert.Equal([100, 200, 300], beats!.Positions);
+        Assert.Equal([0, 2], beats.Downbeats); // positions 100 and 300
+        Assert.Contains("3 beats", Assert.Single(content.Warnings), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("null", 0)]
+    [InlineData("{}", 0)]
+    [InlineData("{\"positions\": []}", 0)]
+    [InlineData("\"120 bpm\"", 1)]
+    [InlineData("{\"positions\": [\"a\"]}", 1)]
+    public void Beats_UnusableOnesDoNotMakeTheLoopsUnusable(string beatsJson, int warnings)
+    {
+        var content = ReadWithSidecar("no-loop.flac", $$"""{"loops": [{"start": 1, "end": 44100}], "beats": {{beatsJson}}}""", out var beats);
+
+        Assert.Single(content.Loops);
+        Assert.Null(beats);
+        Assert.False(content.HasBeats);
+        Assert.Equal(warnings, content.Warnings.Count);
     }
 
     [Fact]

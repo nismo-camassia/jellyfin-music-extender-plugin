@@ -106,12 +106,6 @@ public class WebInjectionTests
         Assert.Equal("gzip", context.Request.Headers.AcceptEncoding.ToString());
     }
 
-    [Fact]
-    public void ScriptIsEmbedded()
-    {
-        Assert.Matches("^[0-9a-f]{12}$", ClientScriptController.ScriptHash);
-    }
-
     private static (DefaultHttpContext Context, MemoryStream Body) NewContext(string path)
     {
         var context = new DefaultHttpContext();

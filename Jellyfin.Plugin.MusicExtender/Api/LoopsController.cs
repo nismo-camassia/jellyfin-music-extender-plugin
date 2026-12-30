@@ -3,9 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.Linq;
 using System.Net.Mime;
-using System.Text.RegularExpressions;
 using Jellyfin.Plugin.MusicExtender.Loops;
-using MediaBrowser.Common.Api;
 using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
@@ -21,15 +19,14 @@ namespace Jellyfin.Plugin.MusicExtender.Api;
 [Authorize]
 [Route("MusicExtender")]
 [Produces(MediaTypeNames.Application.Json)]
-public partial class LoopsController : ControllerBase
+[LoopStoreErrors]
+[ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+public class LoopsController : ControllerBase
 {
     /// <summary>
     /// Maximum number of items in one batch request.
     /// </summary>
     public const int MaxBatchSize = 500;
-
-    // Claim set by Jellyfin's authentication handler (Jellyfin.Api.Constants.InternalClaimTypes.UserId).
-    private const string UserIdClaim = "Jellyfin-UserId";
 
     private readonly ILibraryManager _libraryManager;
     private readonly LoopIndexer _indexer;
@@ -63,7 +60,40 @@ public partial class LoopsController : ControllerBase
             return NotFound();
         }
 
-        return TrackLoopsDto.From(_indexer.GetOrIndex(audio.Id, audio.Path, () => LoopIndexer.GetAudioInfo(audio)));
+        return TrackLoopsDto.From(GetTrack(audio));
+    }
+
+    /// <summary>
+    /// Gets the beats of a track, to show a grid in the loop editor.
+    /// </summary>
+    /// <param name="itemId">The item id of the track.</param>
+    /// <returns>The beats.</returns>
+    /// <response code="200">Beats returned.</response>
+    /// <response code="204">The beats of this track are not known.</response>
+    /// <response code="404">Track not found, not audio, or not accessible by the user.</response>
+    [HttpGet("Items/{itemId}/Beats")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public ActionResult<BeatsDto> GetBeats([FromRoute, Required] Guid itemId)
+    {
+        var audio = GetAccessibleAudio(itemId);
+        if (audio is null)
+        {
+            return NotFound();
+        }
+
+        var beats = _indexer.GetBeats(GetTrack(audio));
+        return beats is null
+            ? NoContent()
+            : new BeatsDto
+            {
+                ItemId = audio.Id,
+                SampleRate = beats.SampleRate,
+                Tempo = beats.Tempo,
+                Positions = beats.Positions,
+                Downbeats = beats.Downbeats,
+            };
     }
 
     /// <summary>
@@ -96,7 +126,7 @@ public partial class LoopsController : ControllerBase
             var audio = GetAccessibleAudio(itemId);
             if (audio is not null)
             {
-                result.Add(TrackLoopsDto.From(_indexer.GetOrIndex(audio.Id, audio.Path, () => LoopIndexer.GetAudioInfo(audio))));
+                result.Add(TrackLoopsDto.From(GetTrack(audio)));
             }
         }
 
@@ -113,12 +143,14 @@ public partial class LoopsController : ControllerBase
     /// <returns>The loops of the track after the change.</returns>
     /// <response code="200">Loop saved.</response>
     /// <response code="400">Invalid loop.</response>
+    /// <response code="403">The user may not edit loops.</response>
     /// <response code="404">Track not found.</response>
     [HttpPut("Items/{itemId}/Loops/{loopId}")]
-    [Authorize(Policy = Policies.RequiresElevation)]
+    [LoopEditorsOnly]
     [Consumes(MediaTypeNames.Application.Json)]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public ActionResult<TrackLoopsDto> PutLoop(
         [FromRoute, Required] Guid itemId,
@@ -126,9 +158,24 @@ public partial class LoopsController : ControllerBase
         [FromBody, Required] LoopInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
-        if (!LoopIdRegex().IsMatch(loopId))
+        if (!LoopPoint.IsValidId(loopId))
         {
             return BadRequest("Invalid loop id.");
+        }
+
+        LoopStatus status;
+        switch (input.Status?.ToUpperInvariant())
+        {
+            case null or "ACCEPTED":
+                status = LoopStatus.Accepted;
+                break;
+            case "REJECTED" when input.IsDefault:
+                return BadRequest("A rejected loop cannot be the default one.");
+            case "REJECTED":
+                status = LoopStatus.Rejected;
+                break;
+            default:
+                return BadRequest("The status must be \"accepted\" or \"rejected\".");
         }
 
         var audio = GetAccessibleAudio(itemId);
@@ -137,7 +184,7 @@ public partial class LoopsController : ControllerBase
             return NotFound();
         }
 
-        var track = _indexer.GetOrIndex(audio.Id, audio.Path, () => LoopIndexer.GetAudioInfo(audio));
+        var track = GetTrack(audio);
         if (input.End <= input.Start)
         {
             return BadRequest("The loop end must be after its start.");
@@ -156,24 +203,29 @@ public partial class LoopsController : ControllerBase
             End = input.End,
             XfadeMs = input.XfadeMs,
             Source = LoopSource.Manual,
+            Status = status,
             IsDefault = input.IsDefault,
             Origin = LoopOrigin.Database,
         };
-        return TrackLoopsDto.From(_indexer.UpsertDatabaseLoop(audio.Id, audio.Path, loop, () => LoopIndexer.GetAudioInfo(audio)));
+        var userId = LoopPermissions.GetUserId(User) ?? Guid.Empty;
+        return TrackLoopsDto.From(_indexer.UpsertDatabaseLoop(audio.Id, audio.Path, loop, userId, () => LoopIndexer.GetAudioInfo(audio)));
     }
 
     /// <summary>
-    /// Deletes a loop created in Jellyfin. Loops read from media files cannot be deleted, since files are never modified.
+    /// Deletes a loop created in Jellyfin. If it overrode a loop read from the file, that one is visible again.
+    /// Loops read from media files cannot be deleted, since files are never modified; they can be rejected instead.
     /// </summary>
     /// <param name="itemId">The item id of the track.</param>
     /// <param name="loopId">The loop id.</param>
     /// <returns>No content.</returns>
     /// <response code="204">Loop deleted.</response>
+    /// <response code="403">The user may not edit loops.</response>
     /// <response code="404">Track or loop not found.</response>
     /// <response code="409">The loop comes from the media file.</response>
     [HttpDelete("Items/{itemId}/Loops/{loopId}")]
-    [Authorize(Policy = Policies.RequiresElevation)]
+    [LoopEditorsOnly]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
     public ActionResult DeleteLoop([FromRoute, Required] Guid itemId, [FromRoute, Required] string loopId)
@@ -189,19 +241,17 @@ public partial class LoopsController : ControllerBase
             return NoContent();
         }
 
-        var track = _indexer.GetOrIndex(audio.Id, audio.Path, () => LoopIndexer.GetAudioInfo(audio));
-        return track.FileLoops.Any(l => string.Equals(l.Id, loopId, StringComparison.Ordinal))
+        return GetTrack(audio).FileLoops.Any(l => string.Equals(l.Id, loopId, StringComparison.Ordinal))
             ? Conflict("This loop is stored in the media file, which the plugin does not modify.")
             : NotFound();
     }
 
-    [GeneratedRegex("^[A-Za-z0-9_-]{1,64}$")]
-    private static partial Regex LoopIdRegex();
+    private TrackLoops GetTrack(Audio audio)
+        => _indexer.GetOrIndex(audio.Id, audio.Path, () => LoopIndexer.GetAudioInfo(audio));
 
     private Audio? GetAccessibleAudio(Guid itemId)
     {
-        var claim = User.FindFirst(UserIdClaim)?.Value;
-        if (!Guid.TryParse(claim, out var userId))
+        if (LoopPermissions.GetUserId(User) is not { } userId)
         {
             return null;
         }

@@ -20,6 +20,8 @@ Play a track that has loop points, then use the clock button next to *Repeat* in
 
 Loop points are read from the file's tags (`LOOPSTART`/`LOOPLENGTH`, or a `LOOPS` JSON tag) or from a `.loops.json` sidecar file: see the [loop data format](docs/loop-format.md). The *Music Extender → Index loop points* scheduled task reads them; it runs at server startup and every 12 hours.
 
+Loops can also be created, corrected or rejected in Jellyfin, for now through the [API](docs/architecture.md#api-rest-api-4) only. Administrators can do it, and so can the users ticked in *Dashboard → Plugins → Music Extender*. These changes apply to everybody and never modify the music files: they are kept in `<Jellyfin data>/musicextender/musicextender.db`, which is worth including in your backups.
+
 The plugin can't create loops for now, however the project holds the `pymusiclooper` program (generously [provided by arkrow](https://github.com/arkrow/PyMusicLooper)) to detect loops. The `tools/pymusiclooper/detect_library.py` can help you generate a first index of loops of any files you want, that can be added to your jellyfin media folder.
 
 # Development
@@ -82,6 +84,18 @@ dotnet test
 ```
 
 The audio test files are in `tests/Jellyfin.Plugin.MusicExtender.Tests/Fixtures`. The command to regenerate them is at the top of `tools/fixtures/make_fixtures.py`.
+
+To check the plugin on a real Jellyfin server, with several users (needs Docker, Python 3.9+, curl and jq):
+
+```sh
+# Disposable server on http://localhost:8097. A few tracks are copied from MUSIC_SOURCE, which is only read.
+MUSIC_SOURCE=/path/to/music tests/e2e/setup.py
+
+# Call every route as each user, restart, import, damage the database…
+tests/e2e/check_api.sh
+```
+
+The addresses, passwords and item ids are written to `dev/e2e/e2e.env`. Run `setup.py` again after a change to rebuild the plugin, or with `--reset` to start from nothing.
 
 ## Continuous integration
 

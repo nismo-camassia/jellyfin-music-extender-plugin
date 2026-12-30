@@ -17,6 +17,27 @@ public enum LoopSource
 }
 
 /// <summary>
+/// Whether a loop may be played.
+/// </summary>
+public enum LoopStatus
+{
+    /// <summary>
+    /// Can be played and be the default loop.
+    /// </summary>
+    Accepted,
+
+    /// <summary>
+    /// Proposed by automatic detection, never played until a person validates it.
+    /// </summary>
+    Suggested,
+
+    /// <summary>
+    /// Dismissed by a person, never played.
+    /// </summary>
+    Rejected
+}
+
+/// <summary>
 /// Where the plugin got a loop from.
 /// </summary>
 public enum LoopOrigin

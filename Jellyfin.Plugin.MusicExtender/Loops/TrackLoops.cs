@@ -15,24 +15,14 @@ public sealed record TrackLoops
     public required Guid ItemId { get; init; }
 
     /// <summary>
-    /// Gets the path of the media file, used to find the track again if its item id changes.
+    /// Gets what tells whether the file must be read again, including its path and sample rate.
     /// </summary>
-    public required string Path { get; init; }
-
-    /// <summary>
-    /// Gets the last write time of the media file when it was indexed.
-    /// </summary>
-    public DateTime FileLastWriteUtc { get; init; }
-
-    /// <summary>
-    /// Gets the last write time of the sidecar file when it was indexed, or <c>null</c> if there was none.
-    /// </summary>
-    public DateTime? SidecarLastWriteUtc { get; init; }
+    public required FileStamp Stamp { get; init; }
 
     /// <summary>
     /// Gets the sample rate of the decoded file, in Hz.
     /// </summary>
-    public int SampleRate { get; init; }
+    public int SampleRate => Stamp.SampleRate;
 
     /// <summary>
     /// Gets the approximate number of samples of the decoded file.
@@ -50,9 +40,9 @@ public sealed record TrackLoops
     public IReadOnlyList<LoopPoint> FileLoops { get; init; } = [];
 
     /// <summary>
-    /// Gets the loops created in Jellyfin. They override file loops with the same id.
+    /// Gets a value indicating whether the sidecar file contains beats. They are read from it on demand.
     /// </summary>
-    public IReadOnlyList<LoopPoint> DatabaseLoops { get; init; } = [];
+    public bool HasBeats { get; init; }
 
     /// <summary>
     /// Gets the problems found while reading the file.
@@ -60,23 +50,27 @@ public sealed record TrackLoops
     public IReadOnlyList<string> Warnings { get; init; } = [];
 
     /// <summary>
-    /// Merges file and database loops: database loops replace file loops with the same id,
-    /// and exactly one loop is marked as default when there is at least one loop.
+    /// Gets the loops created in Jellyfin. They override file loops with the same id.
     /// </summary>
-    /// <returns>The effective loops of the track.</returns>
+    public IReadOnlyList<LoopPoint> DatabaseLoops { get; init; } = [];
+
+    /// <summary>
+    /// Merges file and database loops: a database loop takes the place of the file loop with the same id.
+    /// Exactly one loop is marked as default when at least one is accepted, and none otherwise:
+    /// suggested and rejected loops are never played.
+    /// </summary>
+    /// <returns>The effective loops of the track, whatever their status.</returns>
     public IReadOnlyList<LoopPoint> GetEffectiveLoops()
     {
-        var databaseIds = DatabaseLoops.Select(l => l.Id).ToHashSet(StringComparer.Ordinal);
-        var loops = FileLoops.Where(l => !databaseIds.Contains(l.Id)).Concat(DatabaseLoops).ToList();
-        if (loops.Count == 0)
-        {
-            return loops;
-        }
+        var edited = DatabaseLoops.ToDictionary(l => l.Id, StringComparer.Ordinal);
+        var loops = FileLoops.Select(l => edited.Remove(l.Id, out var replacement) ? replacement : l).ToList();
+        loops.AddRange(DatabaseLoops.Where(l => edited.ContainsKey(l.Id)));
 
         // A default chosen in Jellyfin wins over a default from the file, then the first loop.
-        var defaultLoop = DatabaseLoops.FirstOrDefault(l => l.IsDefault)
-            ?? loops.FirstOrDefault(l => l.IsDefault)
-            ?? loops[0];
+        var playable = loops.Where(l => l.Status == LoopStatus.Accepted).ToList();
+        var defaultLoop = playable.FirstOrDefault(l => l.IsDefault && l.Origin == LoopOrigin.Database)
+            ?? playable.FirstOrDefault(l => l.IsDefault)
+            ?? playable.FirstOrDefault();
         return loops.Select(l => l with { IsDefault = ReferenceEquals(l, defaultLoop) }).ToList();
     }
 }
