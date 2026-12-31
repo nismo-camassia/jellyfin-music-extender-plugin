@@ -20,6 +20,10 @@
     <PackageReference Include="z440.atl.core" Version="7.18.0">
       <ExcludeAssets>runtime</ExcludeAssets>
     </PackageReference>
+    <!-- Loop database. Jellyfin 12.4 ships it with the native SQLite library (same version): not bundled either. -->
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.14">
+      <ExcludeAssets>runtime;native</ExcludeAssets>
+    </PackageReference>
   </ItemGroup>
 
   <ItemGroup>
@@ -31,8 +35,8 @@
   <ItemGroup>
     <None Remove="Configuration\configPage.html" />
     <EmbeddedResource Include="Configuration\configPage.html" />
-    <None Remove="Web\client.js" />
-    <EmbeddedResource Include="Web\client.js" />
+    <!-- Every file of the web part is embedded under its path ("Web/vendor/x.js") and served by Web/WebFiles.cs. -->
+    <EmbeddedResource Include="Web\**\*.js;Web\**\*.css;Web\**\*.txt" LogicalName="$([System.String]::Copy('Web/%(RecursiveDir)%(Filename)%(Extension)').Replace('\', '/'))" />
   </ItemGroup>
 
 </Project>

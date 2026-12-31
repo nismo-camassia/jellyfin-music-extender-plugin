@@ -18,9 +18,9 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
     /// <inheritdoc />
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
-        serviceCollection.AddSingleton<ILoopStore>(sp => new JsonLoopStore(
-            Path.Combine(sp.GetRequiredService<IApplicationPaths>().DataPath, "musicextender", "loops.json"),
-            sp.GetRequiredService<ILogger<JsonLoopStore>>()));
+        serviceCollection.AddSingleton<ILoopStore>(sp => new SqliteLoopStore(
+            Path.Combine(sp.GetRequiredService<IApplicationPaths>().DataPath, "musicextender"),
+            sp.GetRequiredService<ILogger<SqliteLoopStore>>()));
         serviceCollection.AddSingleton<LoopIndexer>();
 
         // Adds the web player script to jellyfin-web's index.html (issue #7).

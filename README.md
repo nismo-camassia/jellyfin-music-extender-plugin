@@ -20,7 +20,20 @@ Play a track that has loop points, then use the clock button next to *Repeat* in
 
 Loop points are read from the file's tags (`LOOPSTART`/`LOOPLENGTH`, or a `LOOPS` JSON tag) or from a `.loops.json` sidecar file: see the [loop data format](docs/loop-format.md). The *Music Extender → Index loop points* scheduled task reads them; it runs at server startup and every 12 hours.
 
-The plugin can't create loops for now, however the project holds the `pymusiclooper` program (generously [provided by arkrow](https://github.com/arkrow/PyMusicLooper)) to detect loops. The `tools/pymusiclooper/detect_library.py` can help you generate a first index of loops of any files you want, that can be added to your jellyfin media folder.
+*Customize…*, in the same menu, opens the **loop editor** on the track being played. It lists its loops: the one in use, the suggestions waiting for a validation, the rejected ones. Pick one, or create one, to place A and B on the waveform:
+
+- drag the markers, type a time (`1:23.456`), or use the arrow keys (1 ms, 10 ms with Shift, one sample with Alt);
+- *Magnet* snaps the markers you drag to the beats, when they are known; *Lock* moves A and B together;
+- *Transition* plays the jump from B to A, *Loop* repeats it;
+- then update the loop, save a copy, reject it, or export it as a JSON file.
+
+The transition you hear in the editor is exact to the sample. The player is not as precise yet: a very short cut can remain there.
+
+Administrators can edit loops, and so can the users ticked in *Dashboard → Plugins → Music Extender*. Others can open the editor and listen, but not save. Loops can also be changed through the [API](docs/architecture.md#api-rest-api-4). These changes apply to everybody and never modify the music files: they are kept in `<Jellyfin data>/musicextender/musicextender.db`, which is worth including in your backups.
+
+The plugin does not detect loops by itself, however the project holds the `pymusiclooper` program (generously [provided by arkrow](https://github.com/arkrow/PyMusicLooper)) to detect loops. The `tools/pymusiclooper/detect_library.py` can help you generate a first index of loops of any files you want, that can be added to your jellyfin media folder.
+
+To index a whole library, use the [scanner](scanner/README.md): a container image that finds the loops and the beats of each track, and writes them in `.loops.json` files next to the music.
 
 # Development
 
@@ -79,9 +92,25 @@ To try the web player, play a track of that library and use the clock button nex
 
 ```sh
 dotnet test
+node --test tests/web/*.test.js   # calculations of the loop editor, needs Node.js
 ```
 
 The audio test files are in `tests/Jellyfin.Plugin.MusicExtender.Tests/Fixtures`. The command to regenerate them is at the top of `tools/fixtures/make_fixtures.py`.
+
+To check the plugin on a real Jellyfin server, with several users (needs Docker, Python 3.9+, curl and jq):
+
+```sh
+# Disposable server on http://localhost:8097. A few tracks are copied from MUSIC_SOURCE, which is only read.
+MUSIC_SOURCE=/path/to/music tests/e2e/setup.py
+
+# Call every route as each user, restart, import, damage the database…
+tests/e2e/check_api.sh
+
+# Use the loop editor in Chromium and Firefox (in a container of about 4 GB, built the first time)
+tests/e2e/check_editor.sh
+```
+
+The addresses, passwords and item ids are written to `dev/e2e/e2e.env`. Run `setup.py` again after a change to rebuild the plugin, or with `--reset` to start from nothing.
 
 ## Continuous integration
 

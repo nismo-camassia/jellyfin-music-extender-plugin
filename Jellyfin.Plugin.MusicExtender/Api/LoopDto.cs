@@ -38,9 +38,18 @@ public sealed record LoopDto
     /// <summary>Gets the confidence score of an automatic loop.</summary>
     public double? Score { get; init; }
 
-    /// <summary>Gets a value indicating whether this is the default loop.</summary>
+    /// <summary>Gets whether the loop may be played: "accepted", "suggested" (waiting for a validation) or "rejected".</summary>
+    public required string Status { get; init; }
+
+    /// <summary>Gets a value indicating whether this is the default loop. Only an accepted loop can be.</summary>
     public bool IsDefault { get; init; }
 
     /// <summary>Gets where the loop comes from: "file" or "database".</summary>
     public required string Origin { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether this loop, saved in Jellyfin, takes the place of a loop of the file with the same id.
+    /// Deleting it then brings that one back; otherwise it is lost.
+    /// </summary>
+    public bool OverridesFile { get; init; }
 }

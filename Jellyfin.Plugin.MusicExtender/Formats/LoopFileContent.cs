@@ -40,6 +40,16 @@ public sealed record LoopFileContent
     public IReadOnlyList<LoopPoint> Loops { get; init; } = [];
 
     /// <summary>
+    /// Gets a value indicating whether the sidecar file contains usable beats.
+    /// </summary>
+    public bool HasBeats { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether a part could not be read, e.g. for lack of permission: it must be tried again.
+    /// </summary>
+    public bool IsIncomplete { get; init; }
+
+    /// <summary>
     /// Gets the problems found while reading.
     /// </summary>
     public IReadOnlyList<string> Warnings { get; init; } = [];
